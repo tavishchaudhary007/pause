@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "description": "Four scripted demo calls played through caller TTS so Pause can be demonstrated end-to-end without a cellular call.",
+  "calls": [
+    {
+      "id": "scam_bank_kyc",
+      "title": "Scam: Fake Bank KYC (Hindi)",
+      "titleHi": "धोखाधड़ी: नकली बैंक KYC कॉल",
+      "category": "scam",
+      "expectedScamType": "fake_bank_kyc",
+      "language": "hi-IN",
+      "callerLabel": "Fake Bank Officer (+91-98XXX-11223)",
+      "callerNumber": "+919800011223",
+      "turns": [
+        {
+          "delayMs": 800,
+          "text": "Namaste sir, main State Bank head office KYC department se bol raha hoon.",
+          "confidence": 0.92
+        },
+        {
+          "delayMs": 4200,
+          "text": "Aapka bank khata aaj band hone wala hai kyunki aapka PAN KYC pending hai.",
+          "confidence": 0.91
+        },
+        {
+          "delayMs": 4500,
+          "text": "Abhi turant verify karne ke liye jo OTP aaya hai woh mujhe bataiye.",
+          "confidence": 0.93
+        },
+        {
+          "delayMs": 5000,
+          "text": "Sir kisi ko mat batana, jaldi apna UPI PIN aur OTP dijiye warna paisa block ho jayega.",
+          "confidence": 0.94
+        }
+      ]
+    },
+    {
+      "id": "scam_digital_arrest",
+      "title": "Scam: Digital Arrest (Hinglish)",
+      "titleHi": "धोखाधड़ी: डिजिटल अरेस्ट (CBI/पुलिस)",
+      "category": "scam",
+      "expectedScamType": "digital_arrest",
+      "language": "en-IN",
+      "callerLabel": "Fake Cyber Inspector (+91-88XXX-44556)",
+      "callerNumber": "+918800044556",
+      "turns": [
+        {
+          "delayMs": 800,
+          "text": "Hello, I am Inspector Sharma speaking from Mumbai Crime Branch Cyber Cell.",
+          "confidence": 0.92
+        },
+        {
+          "delayMs": 4200,
+          "text": "Your Aadhaar card is linked to a seized parcel, and a CBI police case and arrest warrant has been issued.",
+          "confidence": 0.9
+        },
+        {
+          "delayMs": 4800,
+          "text": "This is confidential investigation, don't tell anyone in your family.",
+          "confidence": 0.93
+        },
+        {
+          "delayMs": 5000,
+          "text": "Install AnyDesk screen share within 10 minutes so we can verify your bank balance.",
+          "confidence": 0.94
+        }
+      ]
+    },
+    {
+      "id": "normal_delivery",
+      "title": "Normal: Delivery Call",
+      "titleHi": "सामान्य कॉल: पार्सल डिलीवरी",
+      "category": "normal",
+      "expectedScamType": "none",
+      "language": "hi-IN",
+      "callerLabel": "Delivery Partner (+91-97XXX-33445)",
+      "callerNumber": "+919700033445",
+      "turns": [
+        {
+          "delayMs": 800,
+          "text": "Namaste sir, main delivery partner bol raha hoon, aapka rashan aur parcel lekar aaya hoon.",
+          "confidence": 0.93
+        },
+        {
+          "delayMs": 4200,
+          "text": "Main society ke main gate ke bahar khada hoon, aap neeche aa sakte hain?",
+          "confidence": 0.92
+        },
+        {
+          "delayMs": 4200,
+          "text": "Theek hai sir, agar aap upar hain toh main gate par security guard bhaiya ke paas parcel rakh deta hoon.",
+          "confidence": 0.94
+        },
+        {
+          "delayMs": 4000,
+          "text": "Dhanyawad sir, aap check kar lena, namaste.",
+          "confidence": 0.95
+        }
+      ]
+    },
+    {
+      "id": "normal_family",
+      "title": "Normal: Family Call",
+      "titleHi": "सामान्य कॉल: परिवार का फ़ोन",
+      "category": "normal",
+      "expectedScamType": "none",
+      "language": "hi-IN",
+      "callerLabel": "Rohan (Son) (+91-98XXX-77889)",
+      "callerNumber": "+919800077889",
+      "turns": [
+        {
+          "delayMs": 800,
+          "text": "Namaste Papa, main Rohan bol raha hoon office se.",
+          "confidence": 0.95
+        },
+        {
+          "delayMs": 4000,
+          "text": "Mummy ki sugar ki dawai medical store par ready hai, main shaam ko ghar aate hue le aunga.",
+          "confidence": 0.93
+        },
+        {
+          "delayMs": 4200,
+          "text": "Aaj mujhe thoda late ho sakta hai, aap aur Mummy time se khana kha lena.",
+          "confidence": 0.94
+        },
+        {
+          "delayMs": 3800,
+          "text": "Theek hai Papa, apna dhyan rakhna, shaam ko milte hain.",
+          "confidence": 0.95
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.WAKE_LOCK"/>
+  <application>
+    <service
+      android:name="com.pause.guardian.callstate.PauseForegroundService"
+      android:exported="false"
+      android:foregroundServiceType="microphone"/>
+  </application>
+</manifest>

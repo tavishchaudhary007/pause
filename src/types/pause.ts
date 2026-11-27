@@ -1,0 +1,145 @@
+export type AppLanguage = 'hi' | 'en';
+
+export type AppScreen =
+  | 'home'
+  | 'live_call'
+  | 'after_call'
+  | 'family_mode'
+  | 'report'
+  | 'sms_check'
+  | 'settings'
+  | 'mic_test';
+
+export type ScamType =
+  | 'fake_bank_kyc'
+  | 'electricity_cutoff'
+  | 'digital_arrest'
+  | 'courier_customs'
+  | 'family_emergency'
+  | 'investment'
+  | 'none';
+
+export type VoiceCommandIntent =
+  | 'setup_family_alert'
+  | 'suno'
+  | 'kaat_do'
+  | 'report_karo'
+  | 'asli_tha'
+  | 'ye_asli_hai'
+  | 'ruk_jao'
+  | 'band_karo'
+  | 'sms_check'
+  | 'confirm_yes'
+  | 'confirm_no';
+
+export type TranscriptEntry = {
+  id: string;
+  timestamp: number;
+  text: string;
+  confidence: number;
+  isFinal: boolean;
+  matchedRuleIds: string[];
+  markedSafe: boolean;
+};
+
+export type RuleMatch = {
+  id: string;
+  label: string;
+  points: number;
+  matchedTerm: string;
+};
+
+export type LlmAnalysisResult = {
+  risk: number;
+  scam_type: ScamType;
+  reasons: string[];
+  language_detected: string;
+};
+
+export type CallSummary = {
+  id: string;
+  startedAt: number;
+  endedAt: number;
+  callerLabel: string;
+  callerNumber: string;
+  mode: 'real' | 'simulate';
+  riskScore: number;
+  scamType: ScamType;
+  reasons: string[];
+  languageDetected: string;
+  transcriptSnippetCount: number;
+  transcriptExpiresAt: number;
+  transcriptDeleted: boolean;
+  reportedTo1930: boolean;
+  familyAlertSent: boolean;
+};
+
+export type StoredTranscriptRecord = {
+  callId: string;
+  createdAt: number;
+  expiresAt: number;
+  entries: TranscriptEntry[];
+};
+
+export type TrustedContact = {
+  id: string;
+  name: string;
+  phone: string;
+};
+
+export type FamilyAlertItem = {
+  id: string;
+  pairingCode: string;
+  riskScore: number;
+  scamType: ScamType;
+  timestamp: number;
+  callerHint?: string;
+  message: string;
+  deliveredVia: 'fcm' | 'worker_feed' | 'sms_fallback' | 'whatsapp_fallback' | 'local_demo';
+};
+
+export type PendingFamilyAlert = {
+  id: string;
+  pairingCode: string;
+  riskScore: number;
+  scamType: ScamType;
+  timestamp: number;
+  message: string;
+  createdAt: number;
+};
+
+export type AppSettings = {
+  language: AppLanguage;
+  languageAskedOnce: boolean;
+  pauseEnabled: boolean;
+  familyModeActive: boolean;
+  familyAlertsOptIn: boolean;
+  pairingCode: string;
+  pairedFamilyCode: string;
+  familyContactName: string;
+  familyContactPhone: string;
+  workerUrl: string;
+  useSarvamStt: boolean;
+  sarvamApiKey: string;
+  preferOnDeviceStt: boolean;
+  fcmToken: string;
+  permissionsExplained: boolean;
+};
+
+export type DemoCallTurn = {
+  delayMs: number;
+  text: string;
+  confidence: number;
+};
+
+export type DemoCallScript = {
+  id: string;
+  title: string;
+  titleHi: string;
+  category: 'scam' | 'normal';
+  expectedScamType: ScamType;
+  language: 'hi-IN' | 'en-IN';
+  callerLabel: string;
+  callerNumber: string;
+  turns: DemoCallTurn[];
+};

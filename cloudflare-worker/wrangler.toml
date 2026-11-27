@@ -1,0 +1,16 @@
+name = "pause-guardian-worker"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+
+# Create this KV namespace with: npx wrangler kv namespace create PAUSE_KV
+# Then replace the id below before running `npx wrangler deploy`.
+[[kv_namespaces]]
+binding = "PAUSE_KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+
+[vars]
+GEMINI_MODEL = "gemini-2.5-flash"
+
+# Set secrets via Wrangler (never commit keys):
+# npx wrangler secret put GEMINI_API_KEY
+# npx wrangler secret put FIREBASE_SERVICE_ACCOUNT_JSON

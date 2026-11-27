@@ -14,6 +14,9 @@ type PauseCallStateNativeModule = {
   getSnapshot(): CallAudioSnapshot;
   startCallStateListener(): boolean;
   stopCallStateListener(): void;
+  startForegroundListening(title: string, body: string): boolean;
+  stopForegroundListening(): void;
+  showLocalAlertNotification(title: string, body: string): boolean;
   addListener(
     eventName: 'onCallStateChanged',
     listener: (snapshot: CallAudioSnapshot) => void
@@ -47,6 +50,20 @@ export function startCallStateListener(): boolean {
 
 export function stopCallStateListener(): void {
   NativePauseCallState?.stopCallStateListener();
+}
+
+export function startForegroundListeningService(title: string, body: string): boolean {
+  if (!NativePauseCallState) return false;
+  return NativePauseCallState.startForegroundListening(title, body);
+}
+
+export function stopForegroundListeningService(): void {
+  NativePauseCallState?.stopForegroundListening();
+}
+
+export function showLocalAlertNotification(title: string, body: string): boolean {
+  if (!NativePauseCallState) return false;
+  return NativePauseCallState.showLocalAlertNotification(title, body);
 }
 
 export function addCallStateListener(

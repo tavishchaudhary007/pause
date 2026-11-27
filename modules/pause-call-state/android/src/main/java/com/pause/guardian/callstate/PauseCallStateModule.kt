@@ -1,13 +1,17 @@
 package com.pause.guardian.callstate
 
 import android.Manifest
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Build
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -35,16 +39,91 @@ class PauseCallStateModule : Module() {
       stopListener()
     }
 
+    Function("startForegroundListening") { title: String, body: String ->
+      startForegroundService(title, body)
+    }
+
+    Function("stopForegroundListening") {
+      stopForegroundService()
+    }
+
+    Function("showLocalAlertNotification") { title: String, body: String ->
+      postLocalAlertNotification(title, body)
+    }
+
     OnDestroy {
       stopListener()
     }
   }
 
-  private fun hasReadPhoneStatePermission(context: Context): Boolean {
-    return ContextCompat.checkSelfPermission(
-      context,
-      Manifest.permission.READ_PHONE_STATE
-    ) == PackageManager.PERMISSION_GRANTED
+  private fun hasPermission(context: Context, permission: String): Boolean {
+    return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+  }
+
+  private fun startForegroundService(title: String, body: String): Boolean {
+    val context = appContext.reactContext ?: return false
+    if (!hasPermission(context, Manifest.permission.RECORD_AUDIO)) {
+      return false
+    }
+    return try {
+      val intent = Intent(context, PauseForegroundService::class.java).apply {
+        putExtra(PauseForegroundService.EXTRA_TITLE, title)
+        putExtra(PauseForegroundService.EXTRA_BODY, body)
+      }
+      ContextCompat.startForegroundService(context, intent)
+      true
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  private fun stopForegroundService() {
+    val context = appContext.reactContext ?: return
+    try {
+      context.stopService(Intent(context, PauseForegroundService::class.java))
+    } catch (_: Exception) {}
+  }
+
+  private fun postLocalAlertNotification(title: String, body: String): Boolean {
+    val context = appContext.reactContext ?: return false
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      !hasPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+    ) {
+      return false
+    }
+    return try {
+      PauseForegroundService.createListeningChannel(context)
+      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        ?: return false
+      val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+      }
+      val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      } else {
+        PendingIntent.FLAG_UPDATE_CURRENT
+      }
+      val pendingIntent = if (launchIntent != null) {
+        PendingIntent.getActivity(context, 1, launchIntent, pendingFlags)
+      } else null
+
+      val notif = NotificationCompat.Builder(context, PauseForegroundService.CHANNEL_ALERT_ID)
+        .setContentTitle(title)
+        .setContentText(body)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+        .setSmallIcon(android.R.drawable.stat_sys_warning)
+        .setAutoCancel(true)
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .apply {
+          if (pendingIntent != null) setContentIntent(pendingIntent)
+        }
+        .build()
+
+      manager.notify((System.currentTimeMillis() % 100000).toInt() + 5000, notif)
+      true
+    } catch (_: Exception) {
+      false
+    }
   }
 
   private fun mapCallState(state: Int?): String {
@@ -76,7 +155,7 @@ class PauseCallStateModule : Module() {
         "hasReadPhoneStatePermission" to false
       )
 
-    val granted = hasReadPhoneStatePermission(context)
+    val granted = hasPermission(context, Manifest.permission.READ_PHONE_STATE)
     val telephony = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
@@ -116,7 +195,7 @@ class PauseCallStateModule : Module() {
 
   private fun startListener(): Boolean {
     val context = appContext.reactContext ?: return false
-    if (!hasReadPhoneStatePermission(context)) return false
+    if (!hasPermission(context, Manifest.permission.READ_PHONE_STATE)) return false
     if (isListening) return true
 
     val telephony = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager

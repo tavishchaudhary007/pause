@@ -46,7 +46,9 @@
             "com.google.android.tts"
           ]
         }
-      ]
+      ],
+      "expo-audio",
+      "expo-share-intent"
     ],
     "extra": {
       "eas": {
