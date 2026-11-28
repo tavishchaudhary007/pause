@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Color
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -31,13 +32,22 @@ class PauseForegroundService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     if (intent?.action == ACTION_STOP) {
+      FloatingRiskBubbleManager.hide(this)
       stopSelf()
       return START_NOT_STICKY
     }
 
     val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Pause ON — Listening"
-    val body = intent?.getStringExtra(EXTRA_BODY) ?: "Phone speaker par rakhiye. Suraksha chalu hai."
-    val notification = buildNotification(title, body)
+    val body = intent?.getStringExtra(EXTRA_BODY) ?: "Monitoring active call safely."
+    val riskScore = intent?.getIntExtra(EXTRA_RISK_SCORE, -1) ?: -1
+    val tier = intent?.getStringExtra(EXTRA_RISK_TIER) ?: "safe"
+    val notification = buildNotification(title, body, riskScore, tier)
+
+    if (intent?.action == ACTION_UPDATE) {
+      val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+      manager?.notify(NOTIFICATION_ID, notification)
+      return START_STICKY
+    }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
       ServiceCompat.startForeground(
@@ -54,6 +64,7 @@ class PauseForegroundService : Service() {
   }
 
   override fun onDestroy() {
+    FloatingRiskBubbleManager.hide(this)
     try {
       if (wakeLock?.isHeld == true) {
         wakeLock?.release()
@@ -63,7 +74,12 @@ class PauseForegroundService : Service() {
     super.onDestroy()
   }
 
-  private fun buildNotification(title: String, body: String): Notification {
+  private fun buildNotification(
+    title: String,
+    body: String,
+    riskScore: Int,
+    tier: String
+  ): Notification {
     val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
       flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
     }
@@ -76,27 +92,43 @@ class PauseForegroundService : Service() {
       PendingIntent.getActivity(this, 0, launchIntent, pendingFlags)
     } else null
 
-    return NotificationCompat.Builder(this, CHANNEL_LISTENING_ID)
+    val accentColor = when (tier) {
+      "red" -> Color.parseColor("#DC2626")
+      "yellow" -> Color.parseColor("#CA8A04")
+      else -> Color.parseColor("#16A34A")
+    }
+
+    val builder = NotificationCompat.Builder(this, CHANNEL_LISTENING_ID)
       .setContentTitle(title)
       .setContentText(body)
       .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+      .setColor(accentColor)
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .setCategory(NotificationCompat.CATEGORY_SERVICE)
       .setPriority(NotificationCompat.PRIORITY_LOW)
       .apply {
+        if (riskScore in 0..100) {
+          setProgress(100, riskScore, false)
+        }
         if (pendingIntent != null) setContentIntent(pendingIntent)
       }
-      .build()
+
+    return builder.build()
   }
 
   companion object {
     const val CHANNEL_LISTENING_ID = "pause_listening_channel"
     const val CHANNEL_ALERT_ID = "pause_alerts_channel"
+    const val CHANNEL_URGENT_ALERTS_ID = "pause_urgent_alerts_channel"
     const val NOTIFICATION_ID = 4109
+    const val ALERT_NOTIFICATION_ID = 4110
     const val ACTION_STOP = "com.pause.guardian.ACTION_STOP_LISTENING"
+    const val ACTION_UPDATE = "com.pause.guardian.ACTION_UPDATE_LISTENING"
     const val EXTRA_TITLE = "title"
     const val EXTRA_BODY = "body"
+    const val EXTRA_RISK_SCORE = "riskScore"
+    const val EXTRA_RISK_TIER = "riskTier"
 
     fun createListeningChannel(context: Context) {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -107,17 +139,30 @@ class PauseForegroundService : Service() {
           "Pause Active Listening",
           NotificationManager.IMPORTANCE_LOW
         ).apply {
-          description = "Shows while Pause is listening to protect a call."
+          description = "Shows live call risk level while Pause is listening."
         }
         val alerts = NotificationChannel(
           CHANNEL_ALERT_ID,
-          "Pause Family & Scam Alerts",
+          "Pause Family & Caution Alerts",
           NotificationManager.IMPORTANCE_HIGH
         ).apply {
-          description = "High-priority alerts when a scam risk is detected."
+          description = "Heads-up alerts for caution warnings and family notifications."
+          enableVibration(true)
+          lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+        val urgentAlerts = NotificationChannel(
+          CHANNEL_URGENT_ALERTS_ID,
+          "Pause Urgent Scam Warnings",
+          NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+          description = "Urgent heads-up warnings when high scam risk is detected."
+          enableVibration(true)
+          vibrationPattern = longArrayOf(0, 450, 150, 450, 150, 450)
+          lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
         manager.createNotificationChannel(listening)
         manager.createNotificationChannel(alerts)
+        manager.createNotificationChannel(urgentAlerts)
       }
     }
   }

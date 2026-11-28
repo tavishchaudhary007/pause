@@ -5,5 +5,8 @@
       android:name="com.pause.guardian.callstate.PauseForegroundService"
       android:exported="false"
       android:foregroundServiceType="microphone"/>
+    <receiver
+      android:name="com.pause.guardian.callstate.PauseNotificationActionReceiver"
+      android:exported="false"/>
   </application>
 </manifest>

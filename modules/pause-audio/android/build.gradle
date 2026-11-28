@@ -1,0 +1,117 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+import java.net.URL
+import java.util.zip.ZipInputStream
+
+group = 'com.pause.guardian.audio'
+version = '1.0.0'
+
+def voskGeneratedAssetsDir = file("${buildDir}/generated/vosk-assets")
+
+def downloadAndExtractVoskModel = { String modelUrl, String expectedRootPrefix, File targetDir ->
+  if (new File(targetDir, "conf/mfcc.conf").exists() && new File(targetDir, "am/final.mdl").exists()) {
+    return
+  }
+  targetDir.deleteDir()
+  targetDir.mkdirs()
+
+  def tmpZip = File.createTempFile("vosk-", ".zip")
+  try {
+    println "[pause-audio] Downloading Vosk model from ${modelUrl}..."
+    new URL(modelUrl).withInputStream { input ->
+      tmpZip.withOutputStream { out ->
+        out << input
+      }
+    }
+    def prefixWithSlash = expectedRootPrefix.endsWith("/") ? expectedRootPrefix : "${expectedRootPrefix}/"
+    ZipInputStream zis = new ZipInputStream(new FileInputStream(tmpZip))
+    try {
+      def entry = zis.nextEntry
+      byte[] buffer = new byte[8192]
+      while (entry != null) {
+        String name = entry.name
+        String rel = name.startsWith(prefixWithSlash) ? name.substring(prefixWithSlash.length()) : name
+        if (rel != null && !rel.isEmpty()) {
+          File outFile = new File(targetDir, rel)
+          // Guard against Zip Slip
+          if (!outFile.canonicalPath.startsWith(targetDir.canonicalPath + File.separator)) {
+            throw new SecurityException("Blocked invalid zip path: ${name}")
+          }
+          if (entry.isDirectory()) {
+            outFile.mkdirs()
+          } else {
+            outFile.parentFile?.mkdirs()
+            new FileOutputStream(outFile).withCloseable { fos ->
+              int len
+              while ((len = zis.read(buffer)) > 0) {
+                fos.write(buffer, 0, len)
+              }
+            }
+          }
+        }
+        entry = zis.nextEntry
+      }
+    } finally {
+      zis.close()
+    }
+  } finally {
+    tmpZip.delete()
+  }
+}
+
+tasks.register("prepareVoskModels") {
+  doLast {
+    def skipDownload = (System.getenv("VOSK_SKIP_MODEL_DOWNLOAD") ?: findProperty("voskSkipModelDownload")?.toString() ?: "false").toBoolean()
+    if (skipDownload) {
+      println "[pause-audio] Skipping Vosk bundled model download (VOSK_SKIP_MODEL_DOWNLOAD=true)"
+      return
+    }
+    def hiDir = new File(voskGeneratedAssetsDir, "vosk-models/hi")
+    def enDir = new File(voskGeneratedAssetsDir, "vosk-models/en-in")
+    try {
+      downloadAndExtractVoskModel(
+        "https://alphacephei.com/vosk/models/vosk-model-small-hi-0.22.zip",
+        "vosk-model-small-hi-0.22",
+        hiDir
+      )
+      downloadAndExtractVoskModel(
+        "https://alphacephei.com/vosk/models/vosk-model-small-en-in-0.4.zip",
+        "vosk-model-small-en-in-0.4",
+        enDir
+      )
+    } catch (Exception ex) {
+      println "[pause-audio] Warning: Could not download bundled Vosk models during Gradle build (${ex.message}). Runtime download fallback remains active."
+    }
+  }
+}
+
+preBuild.dependsOn("prepareVoskModels")
+
+android {
+  namespace "com.pause.guardian.audio"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+    consumerProguardFiles "proguard-rules.pro"
+  }
+  sourceSets {
+    main {
+      assets.srcDirs += [voskGeneratedAssetsDir]
+    }
+  }
+  lintOptions {
+    abortOnError false
+  }
+}
+
+repositories {
+  mavenCentral()
+}
+
+dependencies {
+  implementation 'net.java.dev.jna:jna:5.18.1@aar'
+  implementation 'com.alphacephei:vosk-android:0.3.75'
+}
