@@ -1,74 +1,80 @@
-import React, { useEffect, useRef } from 'react';
-import { Animated, StyleSheet, Text, View } from 'react-native';
-import Svg, { Path } from 'react-native-svg';
+import React from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import { PhoneOff } from 'lucide-react-native';
+import { usePause } from '../hooks/usePause';
+import { usePauseTheme } from '../theme/pauseTheme';
+import { FadeRiseView } from './Motion';
 
 type Props = {
   title: string;
   subtitle: string;
 };
 
+/**
+ * Calm, firm hang-up instruction banner displayed during active cellular calls when
+ * prompting the user to end the call.
+ */
 export function RedHangupArrow({ title, subtitle }: Props) {
-  const bounce = useRef(new Animated.Value(0)).current;
-
-  useEffect(() => {
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(bounce, {
-          toValue: 18,
-          duration: 450,
-          useNativeDriver: true,
-        }),
-        Animated.timing(bounce, {
-          toValue: 0,
-          duration: 450,
-          useNativeDriver: true,
-        }),
-      ])
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [bounce]);
+  const { settings } = usePause();
+  const { colors, radius, spacing, font } = usePauseTheme();
 
   return (
-    <View style={styles.container}>
-      <Text style={styles.title}>{title}</Text>
-      <Text style={styles.subtitle}>{subtitle}</Text>
-      <Animated.View style={{ transform: [{ translateY: bounce }] }}>
-        <Svg width={132} height={132} viewBox="0 0 120 120">
-          <Path
-            d="M60 12 V88 M24 58 L60 96 L96 58"
-            stroke="#FFFFFF"
-            strokeWidth={14}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            fill="none"
-          />
-        </Svg>
-      </Animated.View>
-    </View>
+    <FadeRiseView>
+      <View
+        style={[
+          styles.container,
+          {
+            backgroundColor: colors.danger,
+            borderRadius: radius.card,
+            padding: spacing.lg,
+            gap: spacing.sm,
+          },
+        ]}
+      >
+        <View style={styles.row}>
+          <PhoneOff size={24} strokeWidth={1.5} color={colors.onDanger} />
+          <Text
+            style={[
+              styles.title,
+              { color: colors.onDanger },
+              font('serif', settings.language, title),
+            ]}
+          >
+            {title}
+          </Text>
+        </View>
+        <Text
+          style={[
+            styles.subtitle,
+            { color: colors.onDanger },
+            font('body', settings.language, subtitle),
+          ]}
+        >
+          {subtitle}
+        </Text>
+      </View>
+    </FadeRiseView>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
-    backgroundColor: '#B91C1C',
-    borderRadius: 20,
-    borderWidth: 3,
-    borderColor: '#FCA5A5',
-    padding: 20,
+    alignItems: 'flex-start',
+  },
+  row: {
+    flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
   },
   title: {
-    color: '#FFFFFF',
-    fontSize: 26,
-    fontWeight: '900',
-    textAlign: 'center',
+    fontSize: 28,
+    lineHeight: 34,
+    letterSpacing: -0.4,
+    flex: 1,
   },
   subtitle: {
-    color: '#FEE2E2',
     fontSize: 18,
-    fontWeight: '700',
-    textAlign: 'center',
+    lineHeight: 26,
+    opacity: 0.94,
   },
 });

@@ -8,6 +8,7 @@
     "resolveJsonModule": true,
     "strict": true,
     "skipLibCheck": true,
+    "types": ["node"],
     "rootDir": "src",
     "outDir": ".test-dist"
   },
@@ -16,6 +17,9 @@
     "src/types/pause.ts",
     "src/engine/riskEngine.ts",
     "src/engine/voiceCommands.ts",
+    "src/engine/modeHelpers.ts",
+    "src/engine/navigationHistory.ts",
+    "src/i18n/strings.ts",
     "src/storage/transcriptRetention.ts"
   ]
 }

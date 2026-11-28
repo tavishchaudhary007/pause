@@ -6,7 +6,7 @@
     "scheme": "pause",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": false,
       "infoPlist": {
@@ -17,7 +17,7 @@
     "android": {
       "package": "com.pause.guardian",
       "adaptiveIcon": {
-        "backgroundColor": "#0B1220",
+        "backgroundColor": "#F7F5F0",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -26,6 +26,9 @@
       "permissions": [
         "android.permission.RECORD_AUDIO",
         "android.permission.READ_PHONE_STATE",
+        "android.permission.READ_CONTACTS",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.VIBRATE",
         "android.permission.FOREGROUND_SERVICE",
@@ -48,7 +51,9 @@
         }
       ],
       "expo-audio",
-      "expo-share-intent"
+      "expo-font",
+      "expo-share-intent",
+      "./plugins/withPauseAccessibility"
     ],
     "extra": {
       "eas": {
