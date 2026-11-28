@@ -13,7 +13,12 @@ import {
   useSpeechRecognitionEvent,
   type ExpoSpeechRecognitionErrorCode,
 } from 'expo-speech-recognition';
+import { FadeRiseView, RiskMeterBar } from '../components/Motion';
 import { APP_CONFIG } from '../constants/app';
+import { isCallScreeningRoleHeld, isServiceEnabled } from '../../modules/pause-audio';
+import { triggerLightHaptic } from '../services/haptics';
+import { usePauseTheme } from '../theme/pauseTheme';
+import { useSystemInsets } from '../theme/useSystemInsets';
 import {
   addCallStateListener,
   getCallAudioSnapshot,
@@ -34,7 +39,7 @@ type LogEntry = {
 
 type VerdictStatus = 'idle' | 'listening' | 'pass' | 'flat_mic' | 'error';
 
-const FLAT_MIC_CHECK_MS = 6000;
+const FLAT_MIC_CHECK_MS = 8000;
 
 function nowLabel(): string {
   const d = new Date();
@@ -42,6 +47,8 @@ function nowLabel(): string {
 }
 
 export function CallMicTestScreen() {
+  const { colors, spacing, radius, font } = usePauseTheme();
+  const insets = useSystemInsets();
   const [lang, setLang] = useState<TestLang>('hi-IN');
   const [onDeviceOnly, setOnDeviceOnly] = useState(false);
   const [micGranted, setMicGranted] = useState(false);
@@ -291,7 +298,7 @@ export function CallMicTestScreen() {
         {
           title: 'Phone Call Status Permission',
           message:
-            'Pause only checks whether a phone call is active so this test can verify microphone capture during speakerphone calls.',
+            'Pause checks whether a phone call is active so this test can verify microphone capture during speakerphone calls.',
           buttonPositive: 'Allow',
         }
       );
@@ -307,6 +314,7 @@ export function CallMicTestScreen() {
   }, [pushLog, refreshDiagnostics]);
 
   const handleStartTest = useCallback(async () => {
+    triggerLightHaptic();
     const ok = await requestNeededPermissions();
     if (!ok) return;
 
@@ -338,6 +346,7 @@ export function CallMicTestScreen() {
   }, [isCallActive, lang, onDeviceOnly, pushLog, requestNeededPermissions, startRecognitionSession]);
 
   const handleStopTest = useCallback(() => {
+    triggerLightHaptic();
     shouldContinueRef.current = false;
     setIsTestActive(false);
     if (restartTimerRef.current) {
@@ -356,7 +365,7 @@ export function CallMicTestScreen() {
     if (lastError && ['audio-capture', 'busy', 'client', 'not-allowed'].includes(lastError.code)) {
       return {
         status: 'error',
-        title: `ERROR: ${lastError.code}`,
+        title: `Error: ${lastError.code}`,
         detail: `${lastError.message}. Android blocked or failed SpeechRecognizer during the test.`,
       };
     }
@@ -367,8 +376,8 @@ export function CallMicTestScreen() {
     if (callTranscriptCount > 0 || (isCallActive && volumeStats.duringCallMax > 1.0)) {
       return {
         status: 'pass',
-        title: 'PASS: Mic active during call',
-        detail: `Captured audio (peak vol ${volumeStats.duringCallMax.toFixed(1)}) and ${callTranscriptCount} final phrase(s) while call active.`,
+        title: 'Mic active during call',
+        detail: `Captured audio (peak ${volumeStats.duringCallMax.toFixed(1)}) and ${callTranscriptCount} final phrase(s) while call active.`,
       };
     }
 
@@ -381,163 +390,234 @@ export function CallMicTestScreen() {
     ) {
       return {
         status: 'flat_mic',
-        title: 'BLOCKED: Mic flat during active call',
+        title: 'Mic flat during active call',
         detail:
-          'Audio level stayed flat/silent while the call was active. This handset likely restricts third-party mic capture during cellular calls (dual-phone fallback needed).',
+          'Audio stayed flat while the call was active. This handset likely restricts third-party mic capture during cellular calls (use dual-phone speaker setup).',
       };
     }
 
     if (isTestActive) {
       return {
         status: 'listening',
-        title: isCallActive ? 'Listening during active call...' : 'Listening (place a real call on speaker now)',
+        title: isCallActive ? 'Listening during active call...' : 'Listening — place a call on speaker',
         detail: isCallActive
-          ? 'Keep caller speaking on speakerphone for 6+ seconds to verify transcript and volume.'
-          : 'Dial or answer a call, turn Speaker ON, and watch the Call State, Volume Bar, and Transcript below.',
+          ? 'Keep caller speaking on speakerphone for 6+ seconds to verify transcript.'
+          : 'Dial or answer a call, turn Speaker ON, and observe telemetry below.',
       };
     }
 
     return {
       status: 'idle',
-      title: 'Step 1 Ready: Speakerphone Call-Mic Test',
-      detail: 'Tap Start Test, then place a real call on speakerphone to verify if SpeechRecognizer hears the caller.',
+      title: 'Speakerphone Call-Mic Test',
+      detail: 'Tap Start mic test, then place a real call on speakerphone to verify caller pickup.',
     };
   }, [callTranscriptCount, isCallActive, isTestActive, lastError, volumeStats]);
 
   const volumePercent = Math.max(0, Math.min(100, ((volume + 2) / 12) * 100));
+  const verdictAccent =
+    verdict.status === 'pass'
+      ? colors.safe
+      : verdict.status === 'flat_mic'
+        ? colors.careful
+        : verdict.status === 'error'
+          ? colors.danger
+          : colors.ink;
 
   return (
-    <ScrollView style={styles.root} contentContainerStyle={styles.content}>
-      <Text style={styles.brand}>
-        {APP_CONFIG.APP_NAME} — Step 1 Diagnostic
-      </Text>
-      <Text style={styles.tagline}>{APP_CONFIG.APP_TAGLINE}</Text>
+    <ScrollView
+      style={[styles.root, { backgroundColor: colors.bg }]}
+      contentContainerStyle={[
+        styles.content,
+        { paddingHorizontal: spacing.screen, paddingBottom: 36 + insets.bottom },
+      ]}
+    >
+      <FadeRiseView>
+        <View style={styles.headerBlock}>
+          <Text style={[styles.brand, { color: colors.ink }, font('serif', 'en')]}>
+            {verdict.title}
+          </Text>
+          <Text style={[styles.tagline, { color: colors.muted }, font('body', 'en')]}>
+            {APP_CONFIG.APP_NAME} · Diagnostic
+          </Text>
+        </View>
+      </FadeRiseView>
 
       <View
         style={[
           styles.verdictCard,
-          verdict.status === 'pass' && styles.verdictPass,
-          verdict.status === 'flat_mic' && styles.verdictWarn,
-          verdict.status === 'error' && styles.verdictError,
-          verdict.status === 'listening' && styles.verdictActive,
+          {
+            backgroundColor: colors.surface,
+            borderColor: colors.hairline,
+            borderLeftColor: verdictAccent,
+            borderRadius: radius.card,
+          },
         ]}
       >
-        <Text style={styles.verdictTitle}>{verdict.title}</Text>
-        <Text style={styles.verdictDetail}>{verdict.detail}</Text>
+        <Text style={[styles.verdictDetail, { color: colors.ink }, font('body', 'en')]}>
+          {verdict.detail}
+        </Text>
       </View>
 
       <Pressable
         accessibilityRole="button"
-        onPress={isTestActive ? handleStopTest : handleStartTest}
-        style={[styles.primaryButton, isTestActive ? styles.stopButton : styles.startButton]}
+        onPress={isTestActive ? handleStopTest : () => void handleStartTest()}
+        style={[
+          styles.primaryButton,
+          {
+            backgroundColor: isTestActive ? colors.danger : colors.ink,
+            borderRadius: radius.pill,
+          },
+        ]}
       >
-        <Text style={styles.primaryButtonText}>
-          {isTestActive ? 'STOP MIC TEST' : 'START MIC TEST'}
+        <Text style={[styles.primaryButtonText, { color: isTestActive ? colors.onDanger : colors.onInk }, font('semibold', 'en')]}>
+          {isTestActive ? 'Stop mic test' : 'Start mic test'}
         </Text>
       </Pressable>
 
       <View style={styles.row}>
         <Pressable
-          style={[styles.toggleButton, lang === 'hi-IN' && styles.toggleSelected]}
-          onPress={() => setLang('hi-IN')}
+          style={[
+            styles.togglePill,
+            lang === 'hi-IN'
+              ? { backgroundColor: colors.ink, borderRadius: radius.pill }
+              : { borderColor: colors.hairline, borderWidth: 1, backgroundColor: colors.surface, borderRadius: radius.pill },
+          ]}
+          onPress={() => {
+            triggerLightHaptic();
+            setLang('hi-IN');
+          }}
           disabled={isTestActive}
         >
-          <Text style={styles.toggleText}>Hindi (hi-IN)</Text>
+          <Text style={[styles.toggleText, { color: lang === 'hi-IN' ? colors.onInk : colors.ink }, font('medium', 'en')]}>
+            Hindi (hi-IN)
+          </Text>
         </Pressable>
         <Pressable
-          style={[styles.toggleButton, lang === 'en-IN' && styles.toggleSelected]}
-          onPress={() => setLang('en-IN')}
+          style={[
+            styles.togglePill,
+            lang === 'en-IN'
+              ? { backgroundColor: colors.ink, borderRadius: radius.pill }
+              : { borderColor: colors.hairline, borderWidth: 1, backgroundColor: colors.surface, borderRadius: radius.pill },
+          ]}
+          onPress={() => {
+            triggerLightHaptic();
+            setLang('en-IN');
+          }}
           disabled={isTestActive}
         >
-          <Text style={styles.toggleText}>English (en-IN)</Text>
+          <Text style={[styles.toggleText, { color: lang === 'en-IN' ? colors.onInk : colors.ink }, font('medium', 'en')]}>
+            English (en-IN)
+          </Text>
         </Pressable>
       </View>
 
       <Pressable
-        style={[styles.toggleButton, onDeviceOnly && styles.toggleSelected]}
-        onPress={() => setOnDeviceOnly((v) => !v)}
+        style={[
+          styles.togglePill,
+          onDeviceOnly
+            ? { backgroundColor: colors.ink, borderRadius: radius.pill }
+            : { borderColor: colors.hairline, borderWidth: 1, backgroundColor: colors.surface, borderRadius: radius.pill },
+        ]}
+        onPress={() => {
+          triggerLightHaptic();
+          setOnDeviceOnly((v) => !v);
+        }}
         disabled={isTestActive}
       >
-        <Text style={styles.toggleText}>
+        <Text style={[styles.toggleText, { color: onDeviceOnly ? colors.onInk : colors.ink }, font('medium', 'en')]}>
           On-Device Only: {onDeviceOnly ? 'ON' : 'OFF (Default)'}
         </Text>
       </Pressable>
 
-      <View style={styles.card}>
-        <Text style={styles.cardHeading}>Call & Mic Telemetry</Text>
-        <Text style={styles.metric}>
+      <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.hairline, borderRadius: radius.card }]}>
+        <Text style={[styles.cardHeading, { color: colors.muted }, font('medium', 'en')]}>
+          Call & mic telemetry
+        </Text>
+        <Text style={[styles.metric, { color: colors.ink }, font('body', 'en')]}>
           Native Call Module: {isPauseCallStateAvailable() ? 'Loaded' : 'Unavailable (needs dev build)'}
         </Text>
-        <Text style={styles.metric}>
-          Call State: {snapshot.callState.toUpperCase()} | Speakerphone: {snapshot.isSpeakerphoneOn ? 'ON' : 'OFF'}
+        <Text style={[styles.metric, { color: colors.ink }, font('body', 'en')]}>
+          Accessibility Service: {isServiceEnabled() ? 'ON' : 'OFF'} · Caller Screening: {isCallScreeningRoleHeld() ? 'ON' : 'OFF'}
         </Text>
-        <Text style={styles.metric}>
-          Audio Mode: {snapshot.audioMode} | Mic Mute: {snapshot.isMicrophoneMute ? 'YES' : 'NO'}
+        <Text style={[styles.metric, { color: colors.ink }, font('body', 'en')]}>
+          Call State: {snapshot.callState.toUpperCase()} · Speaker: {snapshot.isSpeakerphoneOn ? 'ON' : 'OFF'}
         </Text>
-        <Text style={styles.metric}>
-          Permissions: Mic={micGranted ? 'YES' : 'NO'} | PhoneState={phoneStateGranted ? 'YES' : 'NO'}
+        <Text style={[styles.metric, { color: colors.ink }, font('body', 'en')]}>
+          Audio Mode: {snapshot.audioMode} · Mic Mute: {snapshot.isMicrophoneMute ? 'YES' : 'NO'}
         </Text>
-        <Text style={styles.metric}>
-          Recognizer: {recognizerState} | Restarts: {restartCount}
+        <Text style={[styles.metric, { color: colors.ink }, font('body', 'en')]}>
+          Permissions: Mic={micGranted ? 'YES' : 'NO'} · PhoneState={phoneStateGranted ? 'YES' : 'NO'}
+        </Text>
+        <Text style={[styles.metric, { color: colors.ink }, font('body', 'en')]}>
+          Recognizer: {recognizerState} · Restarts: {restartCount}
         </Text>
 
-        <Text style={styles.subLabel}>Mic Level (volumechange: {volume.toFixed(1)} / 10)</Text>
-        <View style={styles.meterTrack}>
-          <View style={[styles.meterFill, { width: `${volumePercent}%` }]} />
-        </View>
-        <Text style={styles.metricSmall}>
-          Overall samples={volumeStats.samples} (min {volumeStats.min.toFixed(1)}, max {volumeStats.max.toFixed(1)})
+        <Text style={[styles.subLabel, { color: colors.muted }, font('digits', 'en')]}>
+          Mic Level: {volume.toFixed(1)} / 10
+        </Text>
+        <RiskMeterBar score={volumePercent} color={colors.safe} trackColor={colors.hairline} height={7} />
+        <Text style={[styles.metricSmall, { color: colors.muted }, font('digits', 'en')]}>
+          Samples={volumeStats.samples} (min {volumeStats.min.toFixed(1)}, max {volumeStats.max.toFixed(1)})
           {'\n'}
-          During-call samples={volumeStats.duringCallSamples} (min{' '}
+          During-call={volumeStats.duringCallSamples} (min{' '}
           {volumeStats.duringCallSamples > 0 ? volumeStats.duringCallMin.toFixed(1) : '-'}, max{' '}
           {volumeStats.duringCallSamples > 0 ? volumeStats.duringCallMax.toFixed(1) : '-'})
         </Text>
       </View>
 
-      <View style={styles.card}>
-        <Text style={styles.cardHeading}>Live Transcript</Text>
-        <Text style={styles.interimText}>
-          {interimText ? `Interim: ${interimText}` : 'Interim: (waiting for speech...)'}
+      <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.hairline, borderRadius: radius.card }]}>
+        <Text style={[styles.cardHeading, { color: colors.muted }, font('medium', 'en')]}>Live transcript</Text>
+        <Text style={[styles.metric, { color: colors.ink }, font('body', 'en')]}>
+          {interimText ? `Interim: ${interimText}` : 'Interim: waiting for speech...'}
         </Text>
         {finalLines.length === 0 ? (
-          <Text style={styles.metricSmall}>No final phrases recognized yet.</Text>
+          <Text style={[styles.metricSmall, { color: colors.muted }, font('body', 'en')]}>
+            No final phrases recognized yet.
+          </Text>
         ) : (
           finalLines.map((line, i) => (
-            <Text key={`${i}_${line.slice(0, 12)}`} style={styles.finalLine}>
+            <Text
+              key={`${i}_${line.slice(0, 12)}`}
+              style={[styles.finalLine, { color: colors.ink, borderTopColor: colors.hairline }, font('body', 'en')]}
+            >
               {line}
             </Text>
           ))
         )}
       </View>
 
-      <View style={styles.card}>
-        <Text style={styles.cardHeading}>Device Speech Engines</Text>
-        <Text style={styles.metricSmall}>
-          Available: {String(recognizerInfo.available)} | On-Device: {String(recognizerInfo.onDevice)}
+      <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.hairline, borderRadius: radius.card }]}>
+        <Text style={[styles.cardHeading, { color: colors.muted }, font('medium', 'en')]}>
+          Device speech engines
+        </Text>
+        <Text style={[styles.metricSmall, { color: colors.ink }, font('body', 'en')]}>
+          Available: {String(recognizerInfo.available)} · On-Device: {String(recognizerInfo.onDevice)}
           {'\n'}Default: {recognizerInfo.defaultService || '(none)'}
           {'\n'}Services: {recognizerInfo.services.join(', ') || '(none)'}
-          {'\n'}Installed Offline Locales: {recognizerInfo.installedLocales.join(', ') || '(none / API<33)'}
+          {'\n'}Offline Locales: {recognizerInfo.installedLocales.join(', ') || '(none / API<33)'}
         </Text>
       </View>
 
-      <View style={styles.card}>
-        <Text style={styles.cardHeading}>Event Log</Text>
+      <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.hairline, borderRadius: radius.card }]}>
+        <Text style={[styles.cardHeading, { color: colors.muted }, font('medium', 'en')]}>Event log</Text>
         {logs.length === 0 ? (
-          <Text style={styles.metricSmall}>No events yet.</Text>
+          <Text style={[styles.metricSmall, { color: colors.muted }, font('body', 'en')]}>No events yet.</Text>
         ) : (
-          logs.map((item) => (
-            <Text
-              key={item.id}
-              style={[
-                styles.logLine,
-                item.tone === 'error' && styles.logError,
-                item.tone === 'warn' && styles.logWarn,
-                item.tone === 'pass' && styles.logPass,
-              ]}
-            >
-              {item.time} — {item.text}
-            </Text>
-          ))
+          logs.map((item) => {
+            const toneColor =
+              item.tone === 'error'
+                ? colors.danger
+                : item.tone === 'warn'
+                  ? colors.careful
+                  : item.tone === 'pass'
+                    ? colors.safe
+                    : colors.muted;
+            return (
+              <Text key={item.id} style={[styles.logLine, { color: toneColor }, font('body', 'en')]}>
+                {item.time} — {item.text}
+              </Text>
+            );
+          })
         )}
       </View>
     </ScrollView>
@@ -545,166 +625,86 @@ export function CallMicTestScreen() {
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: '#090F1A',
-  },
+  root: { flex: 1 },
   content: {
-    paddingTop: 48,
-    paddingHorizontal: 18,
-    paddingBottom: 40,
-    gap: 14,
+    paddingTop: 20,
+    paddingBottom: 44,
+    gap: 18,
   },
+  headerBlock: { gap: 4 },
   brand: {
-    color: '#FFFFFF',
-    fontSize: 28,
-    fontWeight: '800',
+    fontSize: 34,
+    lineHeight: 40,
+    letterSpacing: -0.5,
   },
   tagline: {
-    color: '#93C5FD',
-    fontSize: 17,
-    marginBottom: 4,
+    fontSize: 15,
+    lineHeight: 21,
   },
   verdictCard: {
-    backgroundColor: '#131E33',
-    borderRadius: 16,
-    padding: 16,
-    borderWidth: 2,
-    borderColor: '#334155',
-  },
-  verdictActive: {
-    borderColor: '#38BDF8',
-    backgroundColor: '#0C2438',
-  },
-  verdictPass: {
-    borderColor: '#22C55E',
-    backgroundColor: '#0C2E1A',
-  },
-  verdictWarn: {
-    borderColor: '#F59E0B',
-    backgroundColor: '#332206',
-  },
-  verdictError: {
-    borderColor: '#EF4444',
-    backgroundColor: '#380E12',
-  },
-  verdictTitle: {
-    color: '#FFFFFF',
-    fontSize: 22,
-    fontWeight: '800',
-    marginBottom: 6,
+    borderWidth: 1,
+    borderLeftWidth: 3,
+    padding: 18,
   },
   verdictDetail: {
-    color: '#E2E8F0',
     fontSize: 16,
-    lineHeight: 22,
+    lineHeight: 22.4,
   },
   primaryButton: {
-    borderRadius: 18,
-    paddingVertical: 20,
+    paddingVertical: 15,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  startButton: {
-    backgroundColor: '#16A34A',
-  },
-  stopButton: {
-    backgroundColor: '#DC2626',
-  },
   primaryButtonText: {
-    color: '#FFFFFF',
-    fontSize: 22,
-    fontWeight: '900',
-    letterSpacing: 0.6,
+    fontSize: 16,
+    lineHeight: 22,
   },
   row: {
     flexDirection: 'row',
     gap: 10,
   },
-  toggleButton: {
+  togglePill: {
     flex: 1,
-    backgroundColor: '#162238',
-    borderRadius: 12,
-    paddingVertical: 14,
-    paddingHorizontal: 12,
-    borderWidth: 1.5,
-    borderColor: '#334155',
+    paddingVertical: 12,
+    paddingHorizontal: 14,
     alignItems: 'center',
   },
-  toggleSelected: {
-    borderColor: '#38BDF8',
-    backgroundColor: '#103252',
-  },
   toggleText: {
-    color: '#F8FAFC',
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  card: {
-    backgroundColor: '#111A2B',
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#1E293B',
-    gap: 6,
-  },
-  cardHeading: {
-    color: '#7DD3FC',
-    fontSize: 18,
-    fontWeight: '800',
-    marginBottom: 2,
-  },
-  metric: {
-    color: '#F1F5F9',
-    fontSize: 16,
-    fontWeight: '600',
-  },
-  metricSmall: {
-    color: '#CBD5E1',
     fontSize: 14,
     lineHeight: 20,
   },
-  subLabel: {
-    color: '#E2E8F0',
-    fontSize: 15,
-    fontWeight: '700',
-    marginTop: 4,
+  card: {
+    padding: 18,
+    borderWidth: 1,
+    gap: 10,
   },
-  meterTrack: {
-    height: 18,
-    borderRadius: 9,
-    backgroundColor: '#1E293B',
-    overflow: 'hidden',
-  },
-  meterFill: {
-    height: '100%',
-    backgroundColor: '#22C55E',
-  },
-  interimText: {
-    color: '#FDE047',
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  finalLine: {
-    color: '#FFFFFF',
-    fontSize: 17,
-    lineHeight: 24,
-    borderTopWidth: 1,
-    borderTopColor: '#1E293B',
-    paddingTop: 6,
-  },
-  logLine: {
-    color: '#94A3B8',
+  cardHeading: {
     fontSize: 13,
     lineHeight: 18,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
   },
-  logError: {
-    color: '#FCA5A5',
+  metric: {
+    fontSize: 15,
+    lineHeight: 21,
   },
-  logWarn: {
-    color: '#FCD34D',
+  metricSmall: {
+    fontSize: 13,
+    lineHeight: 19,
   },
-  logPass: {
-    color: '#86EFAC',
+  subLabel: {
+    fontSize: 14,
+    lineHeight: 20,
+    marginTop: 4,
+  },
+  finalLine: {
+    fontSize: 15,
+    lineHeight: 22,
+    borderTopWidth: 1,
+    paddingTop: 8,
+  },
+  logLine: {
+    fontSize: 13,
+    lineHeight: 19,
   },
 });
