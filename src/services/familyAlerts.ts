@@ -97,6 +97,7 @@ export async function dispatchFamilyAlert(params: {
   riskScore: number;
   scamType: ScamType;
   timestamp?: number;
+  customMessage?: string;
 }): Promise<{
   status: 'sent' | 'queued_offline' | 'disabled';
   message: string;
@@ -106,7 +107,9 @@ export async function dispatchFamilyAlert(params: {
   }
 
   const timestamp = params.timestamp ?? Date.now();
-  const message = buildFamilyAlertText(params.riskScore, params.settings.language);
+  const message =
+    params.customMessage?.trim() ||
+    buildFamilyAlertText(params.riskScore, params.settings.language);
   const net = await NetInfo.fetch();
   const online = Boolean(net.isConnected && net.isInternetReachable !== false);
 

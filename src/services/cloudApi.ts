@@ -1,3 +1,4 @@
+import type { SttFallbackReason } from '../engine/modeHelpers';
 import type {
   AppLanguage,
   FamilyAlertItem,
@@ -14,12 +15,13 @@ export async function analyzeWithWorker(params: {
   transcript: string;
   source: 'call' | 'sms';
   userLanguage: AppLanguage;
+  oneSided?: boolean;
 }): Promise<LlmAnalysisResult | null> {
   const base = cleanBaseUrl(params.workerUrl);
   if (!base || !params.transcript.trim()) return null;
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 7500);
+  const timeout = setTimeout(() => controller.abort(), 10000);
   try {
     const res = await fetch(`${base}/analyze`, {
       method: 'POST',
@@ -28,6 +30,7 @@ export async function analyzeWithWorker(params: {
         transcript: params.transcript,
         source: params.source,
         userLanguage: params.userLanguage,
+        oneSided: Boolean(params.oneSided),
       }),
       signal: controller.signal,
     });
@@ -139,38 +142,117 @@ export async function fetchFamilyAlertsFromWorker(
   }
 }
 
+export type WorkerSttResult =
+  | {
+      ok: true;
+      transcript: string;
+      languageCode: string;
+    }
+  | {
+      ok: false;
+      status: number;
+      reason: SttFallbackReason;
+      error: string;
+    };
+
 /**
- * Optional Sarvam Saaras STT upgrade (when enabled in settings with user's free signup key).
- * Note: Audio URI is passed transiently and never persisted by Pause.
+ * Uploads a short transient audio chunk (~5s, 16 kHz mono) to the Worker's /stt route.
+ * Enforces a strict 4-second timeout so calls automatically fall back to on-device STT.
  */
-export async function transcribeWithSarvamSaaras(params: {
+export async function transcribeAudioChunkWithWorker(params: {
+  workerUrl: string;
   audioUri: string;
-  apiKey: string;
-  languageCode?: 'hi-IN' | 'en-IN' | 'unknown';
-}): Promise<string | null> {
-  if (!params.apiKey.trim() || !params.audioUri) return null;
+  timeoutMs?: number;
+}): Promise<WorkerSttResult> {
+  const base = cleanBaseUrl(params.workerUrl);
+  if (!base || !params.audioUri) {
+    return {
+      ok: false,
+      status: 400,
+      reason: 'unavailable',
+      error: 'Worker URL or audio URI missing',
+    };
+  }
+
+  const controller = new AbortController();
+  const timeoutMs = params.timeoutMs ?? 4000;
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
   try {
+    const extMatch = params.audioUri.match(/\.([a-z0-9]+)(?:\?|$)/i);
+    const ext = extMatch ? extMatch[1].toLowerCase() : 'm4a';
+    const mimeType =
+      ext === 'wav'
+        ? 'audio/wav'
+        : ext === 'amr'
+          ? 'audio/amr'
+          : ext === 'webm'
+            ? 'audio/webm'
+            : 'audio/mp4';
+
     const form = new FormData();
     form.append('file', {
       uri: params.audioUri,
-      name: 'audio.wav',
-      type: 'audio/wav',
+      name: `chunk.${ext}`,
+      type: mimeType,
     } as unknown as Blob);
-    form.append('model', 'saaras:v4');
-    form.append('mode', 'transcribe');
-    form.append('language_code', params.languageCode ?? 'unknown');
 
-    const res = await fetch('https://api.sarvam.ai/speech-to-text', {
+    const res = await fetch(`${base}/stt`, {
       method: 'POST',
-      headers: {
-        'api-subscription-key': params.apiKey.trim(),
-      },
       body: form,
+      signal: controller.signal,
     });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { transcript?: string };
-    return data.transcript?.trim() || null;
-  } catch {
-    return null;
+
+    const data = (await res.json().catch(() => ({}))) as {
+      transcript?: string;
+      language_code?: string;
+      error?: string;
+    };
+
+    if (res.status === 403) {
+      return {
+        ok: false,
+        status: 403,
+        reason: 'bad_key',
+        error: data.error || 'Sarvam API key invalid (403)',
+      };
+    }
+
+    if (res.status === 429) {
+      return {
+        ok: false,
+        status: 429,
+        reason: 'rate_limit',
+        error: data.error || 'Sarvam rate limit or credits exhausted (429)',
+      };
+    }
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        reason: 'unavailable',
+        error: data.error || `Worker /stt returned HTTP ${res.status}`,
+      };
+    }
+
+    return {
+      ok: true,
+      transcript: typeof data.transcript === 'string' ? data.transcript.trim() : '',
+      languageCode:
+        typeof data.language_code === 'string' && data.language_code.trim()
+          ? data.language_code.trim()
+          : 'unknown',
+    };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return {
+      ok: false,
+      status: isAbort ? 408 : 0,
+      reason: isAbort ? 'timeout' : 'network',
+      error: isAbort ? 'Worker /stt timed out after 4s' : 'Network request to Worker /stt failed',
+    };
+  } finally {
+    clearTimeout(timeout);
   }
 }

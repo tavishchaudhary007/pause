@@ -10,6 +10,88 @@ export const SCAM_TYPE_LABELS: Record<ScamType, { hi: string; en: string }> = {
   none: { hi: 'कोई धोखाधड़ी नहीं (सामान्य कॉल)', en: 'No Fraud Detected (Normal Call)' },
 };
 
+export const SCAM_HOW_IT_WORKS: Record<ScamType, { en: string; hi: string }> = {
+  fake_bank_kyc: {
+    en: 'Scammers pretend to be bank staff and warn that your account or PAN/KYC will be blocked today, then pressure you to share an OTP, UPI PIN, or install a screen-sharing app like AnyDesk.',
+    hi: 'ठग बैंक अधिकारी बनकर खाता या KYC बंद होने का डर दिखाते हैं और तुरंत OTP, UPI PIN या AnyDesk जैसा स्क्रीन-शेयर ऐप मांगते हैं। असली बैंक कभी फ़ोन पर OTP या PIN नहीं पूछते।',
+  },
+  electricity_cutoff: {
+    en: 'Scammers send fake power-disconnection threats claiming an unpaid bill and ask you to call an unknown number, pay immediately, or install remote-support apps.',
+    hi: 'ठग आज रात बिजली कटने का डर दिखाकर किसी अनजान नंबर पर बात करने, तुरंत पैसे भेजने या रिमोट ऐप डाउनलोड करने का दबाव डालते हैं।',
+  },
+  digital_arrest: {
+    en: 'Scammers impersonate CBI, Police, or Cyber Cell officers claiming your Aadhaar or a parcel is tied to a crime, isolate you from family ("don\'t tell anyone"), and demand money or screen access.',
+    hi: 'ठग नकली पुलिस, CBI या साइबर अधिकारी बनकर पार्सल या आधार से जुड़ा केस बताते हैं, परिवार को न बताने का दबाव डालते हैं और पैसे या स्क्रीन शेयर मांगते हैं। पुलिस फ़ोन पर डिजिटल अरेस्ट नहीं करती।',
+  },
+  courier_customs: {
+    en: 'Scammers pose as FedEx, DHL, or Customs officials claiming a package in your name contains illegal items and transfer you to fake "police" to extort verification deposits.',
+    hi: 'ठग कूरियर या कस्टम अधिकारी बनकर आपके नाम के पार्सल में अवैध सामान होने का डर दिखाते हैं और जांच के नाम पर पैसे या बैंक जानकारी मांगते हैं।',
+  },
+  family_emergency: {
+    en: 'Scammers impersonate a relative or hospital/police official claiming an urgent accident or arrest and demand immediate UPI transfers before you can verify with your family.',
+    hi: 'ठग रिश्तेदार, अस्पताल या पुलिस बनकर झूठी दुर्घटना या मुसीबत की बात करते हैं और जांच करने से पहले तुरंत पैसे भेजने को कहते हैं।',
+  },
+  investment: {
+    en: 'Scammers promise guaranteed high returns or doubled money through fake trading apps or WhatsApp groups, letting you see fake profits before blocking withdrawals.',
+    hi: 'ठग शेयर, क्रिप्टो या ट्रेडिंग में पैसा दोगुना करने का लालच देते हैं और नकली मुनाफ़ा दिखाकर बड़ी रकम ठग लेते हैं।',
+  },
+  none: {
+    en: 'No social-engineering pressure, OTP/PIN requests, remote-access demands, or impersonation threats were detected in this call.',
+    hi: 'इस कॉल में OTP, UPI PIN, रिमोट ऐप, या गिरफ्तारी की धमकी जैसे कोई धोखाधड़ी के संकेत नहीं मिले।',
+  },
+};
+
+export const MODE_SELECTION_SPEECH_HI =
+  'Pause mein aapka swagat hai. Aap kaunsa mode chunte hain? Pehla card hai Simple: bade akshar, Pause bolkar madad karta hai. Doosra card hai Standard: normal app, screen par alert. Apna card dabaiye.';
+
+export const STANDARD_ALERTS = {
+  yellowTitle: {
+    en: 'Pause Caution',
+    hi: 'Pause सावधानी',
+  },
+  yellowBody: {
+    en: "Careful: this caller may be a scammer. Don't share OTP or PIN.",
+    hi: 'सावधान: यह कॉलर धोखेबाज़ हो सकता है। कोई OTP या PIN साझा न करें।',
+  },
+  redTitle: {
+    en: 'Pause Scam Warning',
+    hi: 'Pause धोखाधड़ी चेतावनी',
+  },
+  redBody: (lang: AppLanguage, scamType: ScamType): string => {
+    const label = SCAM_TYPE_LABELS[scamType][lang];
+    if (lang === 'hi') {
+      return `संभावित धोखाधड़ी: ${label}। बैंक और पुलिस कभी कॉल पर OTP या पैसे नहीं मांगते। कॉल काट दें।`;
+    }
+    return `Likely scam: ${label}. Banks and police never ask for OTP or money on calls. Hang up.`;
+  },
+} as const;
+
+export function buildOneLineSmsVerdict(
+  lang: AppLanguage,
+  riskScore: number,
+  scamType: ScamType,
+  reasons: string[]
+): string {
+  const typeLabel = SCAM_TYPE_LABELS[scamType][lang];
+  if (lang === 'hi') {
+    if (riskScore >= 70) {
+      return `उच्च खतरा (${riskScore}/100): संभावित ${typeLabel} — लिंक न खोलें और OTP साझा न करें।`;
+    }
+    if (riskScore >= 40) {
+      return `सावधान (${riskScore}/100): संदिग्ध संकेत (${reasons[0] ?? typeLabel}) — सत्यापन के बिना जवाब न दें।`;
+    }
+    return `सुरक्षित दिख रहा है (${riskScore}/100): कोई धोखाधड़ी संकेत नहीं मिला, फिर भी अनजान लिंक से बचें।`;
+  }
+
+  if (riskScore >= 70) {
+    return `High risk (${riskScore}/100): Likely ${typeLabel} — do not tap links or share OTP/PIN.`;
+  }
+  if (riskScore >= 40) {
+    return `Caution (${riskScore}/100): Suspicious pattern (${reasons[0] ?? typeLabel}) — verify independently.`;
+  }
+  return `Looks safe (${riskScore}/100): No scam signals found, though avoid unverified links.`;
+}
+
 export const VOICE_PROMPTS = {
   hi: {
     askLanguage: 'Aap kis bhasha mein baat karna chahenge? Hindi ya English?',
@@ -47,6 +129,9 @@ export const VOICE_PROMPTS = {
       'Call shuru aur khatam hone ka pata lagane ke liye phone status ki anumati chahiye. Hum koi call record nahi karte.',
     permNotif:
       'Screen band hone par bhi suraksha chalu rakhne aur family alert dikhane ke liye notification ki anumati chahiye.',
+    permAccessibility:
+      'Call ke dauraan sunne ke liye Pause ko Accessibility chahiye. Agli screen par Installed apps mein jakar Pause ko On kijiye. Koi audio save nahi hota.',
+    unknownCallerNotice: 'Anjaan number. Speaker par daal ke Pause chalu kijiye.',
   },
   en: {
     askLanguage: 'Which language would you prefer? Hindi or English?',
@@ -84,6 +169,9 @@ export const VOICE_PROMPTS = {
       'Pause needs phone state permission only to know when a call starts and ends. No audio is ever stored.',
     permNotif:
       'Pause needs notification permission to keep protecting you when the screen is off and to show family alerts.',
+    permAccessibility:
+      'Pause needs Accessibility so Android shares speakerphone call audio during calls. Turn on Installed apps, then Pause. No audio is saved.',
+    unknownCallerNotice: 'Anjaan number. Speaker par daal ke Pause chalu kijiye.',
   },
 } as const;
 

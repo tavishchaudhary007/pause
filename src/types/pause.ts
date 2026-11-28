@@ -1,7 +1,12 @@
 export type AppLanguage = 'hi' | 'en';
 
+export type UiMode = 'simple' | 'standard';
+
+export type StandardTab = 'home' | 'history' | 'sms_check' | 'settings';
+
 export type AppScreen =
   | 'home'
+  | 'history'
   | 'live_call'
   | 'after_call'
   | 'family_mode'
@@ -87,6 +92,13 @@ export type TrustedContact = {
   phone: string;
 };
 
+export type SafeNumberEntry = {
+  id: string;
+  label: string;
+  phone: string;
+  addedAt: number;
+};
+
 export type FamilyAlertItem = {
   id: string;
   pairingCode: string;
@@ -109,9 +121,21 @@ export type PendingFamilyAlert = {
 };
 
 export type AppSettings = {
+  uiMode: UiMode;
+  modeSelectedOnce: boolean;
+  standardInitialized: boolean;
+  simpleModePinLocked: boolean;
+  simpleModePinHash: string;
   language: AppLanguage;
   languageAskedOnce: boolean;
   pauseEnabled: boolean;
+  autoListenUnknownCalls: boolean;
+  voiceWarningsEnabled: boolean;
+  vibrationEnabled: boolean;
+  silenceAutoAlertEnabled: boolean;
+  floatingBubbleEnabled: boolean;
+  safeNumbers: SafeNumberEntry[];
+  blockedNumbers: string[];
   familyModeActive: boolean;
   familyAlertsOptIn: boolean;
   pairingCode: string;
@@ -119,6 +143,7 @@ export type AppSettings = {
   familyContactName: string;
   familyContactPhone: string;
   workerUrl: string;
+  workerUrlCustomized?: boolean;
   useSarvamStt: boolean;
   sarvamApiKey: string;
   preferOnDeviceStt: boolean;

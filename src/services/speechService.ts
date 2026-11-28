@@ -1,5 +1,6 @@
 import { createAudioPlayer, type AudioPlayer } from 'expo-audio';
 import * as Speech from 'expo-speech';
+import { Platform } from 'react-native';
 import type { AppLanguage } from '../types/pause';
 
 let cachedVoices: Speech.Voice[] = [];
@@ -23,6 +24,80 @@ function pickBestVoice(voices: Speech.Voice[], targetLang: 'hi-IN' | 'en-IN'): s
   return fallback?.identifier;
 }
 
+function clampSpeechText(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  const maxLen =
+    typeof Speech.maxSpeechInputLength === 'number' &&
+    Number.isFinite(Speech.maxSpeechInputLength) &&
+    Speech.maxSpeechInputLength > 0
+      ? Speech.maxSpeechInputLength
+      : 3900;
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
+
+async function speakUtterance(
+  rawText: string,
+  locale: 'hi-IN' | 'en-IN',
+  options: { rate: number; pitch: number; interrupt?: boolean; onDone?: () => void }
+): Promise<void> {
+  const text = clampSpeechText(rawText);
+  if (!text) {
+    options.onDone?.();
+    return;
+  }
+
+  // Android's ExpoSpeech calls textToSpeech.voices without a null guard when `voice` is set,
+  // rejecting asynchronously with "NullPointerException: getVoices(...) must not be null" on some
+  // TTS engines; its Locale.Builder.setLanguage(...) also expects base codes ("hi"/"en").
+  const isAndroid = Platform.OS === 'android';
+  const voiceId = isAndroid ? undefined : pickBestVoice(await ensureVoicesLoaded(), locale);
+  const speechLanguage = isAndroid ? locale.split('-')[0] : locale;
+
+  if (options.interrupt !== false) {
+    try {
+      await Speech.stop();
+    } catch {}
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      options.onDone?.();
+      resolve();
+    };
+
+    const timeoutMs = Math.max(8000, Math.min(60000, text.length * 220));
+    fallbackTimer = setTimeout(finish, timeoutMs);
+
+    const speechOptions: Speech.SpeechOptions = {
+      language: speechLanguage,
+      rate: options.rate,
+      pitch: options.pitch,
+      onDone: finish,
+      onStopped: finish,
+      onError: finish,
+    };
+    if (voiceId) {
+      speechOptions.voice = voiceId;
+    }
+
+    try {
+      Speech.speak(text, speechOptions);
+    } catch {
+      finish();
+    }
+  });
+}
+
 /**
  * Speaks Pause's calm guidance at rate 0.9 in the user's saved language.
  */
@@ -31,43 +106,12 @@ export async function speakCalmly(
   language: AppLanguage,
   options?: { interrupt?: boolean; pitch?: number; onDone?: () => void }
 ): Promise<void> {
-  if (!text.trim()) {
-    options?.onDone?.();
-    return;
-  }
-
   const locale: 'hi-IN' | 'en-IN' = language === 'hi' ? 'hi-IN' : 'en-IN';
-  const voices = await ensureVoicesLoaded();
-  const voiceId = pickBestVoice(voices, locale);
-
-  if (options?.interrupt !== false) {
-    try {
-      await Speech.stop();
-    } catch {}
-  }
-
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      options?.onDone?.();
-      resolve();
-    };
-
-    try {
-      Speech.speak(text, {
-        language: locale,
-        voice: voiceId,
-        rate: 0.9,
-        pitch: options?.pitch ?? 1.0,
-        onDone: finish,
-        onStopped: finish,
-        onError: finish,
-      });
-    } catch {
-      finish();
-    }
+  return speakUtterance(text, locale, {
+    rate: 0.9,
+    pitch: options?.pitch ?? 1.0,
+    interrupt: options?.interrupt,
+    onDone: options?.onDone,
   });
 }
 
@@ -79,31 +123,10 @@ export async function speakCallerSimulation(
   text: string,
   locale: 'hi-IN' | 'en-IN'
 ): Promise<void> {
-  if (!text.trim()) return;
-  const voices = await ensureVoicesLoaded();
-  const voiceId = pickBestVoice(voices, locale);
-
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      resolve();
-    };
-
-    try {
-      Speech.speak(text, {
-        language: locale,
-        voice: voiceId,
-        rate: 1.05,
-        pitch: 0.88,
-        onDone: finish,
-        onStopped: finish,
-        onError: finish,
-      });
-    } catch {
-      finish();
-    }
+  return speakUtterance(text, locale, {
+    rate: 1.05,
+    pitch: 0.88,
+    interrupt: false,
   });
 }
 

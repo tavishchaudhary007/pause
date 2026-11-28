@@ -6,11 +6,12 @@ compatibility_date = "2025-05-01"
 # Then replace the id below before running `npx wrangler deploy`.
 [[kv_namespaces]]
 binding = "PAUSE_KV"
-id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+id = "76b5fd7d5a084bee99d079051171629c"
 
 [vars]
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 # Set secrets via Wrangler (never commit keys):
 # npx wrangler secret put GEMINI_API_KEY
+# npx wrangler secret put SARVAM_API_KEY
 # npx wrangler secret put FIREBASE_SERVICE_ACCOUNT_JSON

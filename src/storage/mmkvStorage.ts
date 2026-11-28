@@ -1,4 +1,5 @@
 import { createMMKV, type MMKV } from 'react-native-mmkv';
+import { APP_CONFIG } from '../constants/app';
 import {
   buildExpiryTimestamp,
   purgeExpiredTranscriptRecords,
@@ -58,22 +59,44 @@ function writeJson<T>(key: string, value: T): void {
   }
 }
 
+function removeKey(key: string): void {
+  const store = getStorage();
+  if (store) {
+    store.remove(key);
+  } else {
+    memoryMap.delete(key);
+  }
+}
+
 export function generateSixDigitPairingCode(): string {
   const num = Math.floor(100000 + Math.random() * 900000);
   return String(num);
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  uiMode: 'simple',
+  modeSelectedOnce: false,
+  standardInitialized: false,
+  simpleModePinLocked: false,
+  simpleModePinHash: '',
   language: 'hi',
   languageAskedOnce: false,
   pauseEnabled: true,
+  autoListenUnknownCalls: true,
+  voiceWarningsEnabled: false,
+  vibrationEnabled: true,
+  silenceAutoAlertEnabled: false,
+  floatingBubbleEnabled: false,
+  safeNumbers: [],
+  blockedNumbers: [],
   familyModeActive: false,
   familyAlertsOptIn: false,
   pairingCode: generateSixDigitPairingCode(),
   pairedFamilyCode: '',
   familyContactName: 'Rohan',
   familyContactPhone: '',
-  workerUrl: '',
+  workerUrl: APP_CONFIG.DEFAULT_WORKER_URL,
+  workerUrlCustomized: false,
   useSarvamStt: false,
   sarvamApiKey: '',
   preferOnDeviceStt: false,
@@ -83,9 +106,22 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 export function loadSettings(): AppSettings {
   const stored = readJson<Partial<AppSettings>>(KEYS.SETTINGS, {});
-  const merged = { ...DEFAULT_SETTINGS, ...stored };
+  const merged: AppSettings = {
+    ...DEFAULT_SETTINGS,
+    ...stored,
+    safeNumbers: Array.isArray(stored.safeNumbers) ? stored.safeNumbers : [],
+    blockedNumbers: Array.isArray(stored.blockedNumbers) ? stored.blockedNumbers : [],
+  };
+  let needsSave = false;
+  if (!merged.workerUrl && !merged.workerUrlCustomized) {
+    merged.workerUrl = APP_CONFIG.DEFAULT_WORKER_URL;
+    needsSave = true;
+  }
   if (!/^\d{6}$/.test(merged.pairingCode)) {
     merged.pairingCode = generateSixDigitPairingCode();
+    needsSave = true;
+  }
+  if (needsSave) {
     writeJson(KEYS.SETTINGS, merged);
   }
   return merged;
@@ -116,7 +152,7 @@ export function loadCallSummaries(): CallSummary[] {
 
 export function saveCallSummary(summary: CallSummary): CallSummary[] {
   const existing = loadCallSummaries().filter((s) => s.id !== summary.id);
-  const updated = [summary, ...existing].slice(0, 30);
+  const updated = [summary, ...existing].slice(0, 200);
   writeJson(KEYS.CALL_SUMMARIES, updated);
   return updated;
 }
@@ -125,7 +161,7 @@ export function saveCallTranscript24h(record: StoredTranscriptRecord): void {
   const records = readJson<StoredTranscriptRecord[]>(KEYS.TRANSCRIPTS, []).filter(
     (r) => r.callId !== record.callId
   );
-  writeJson(KEYS.TRANSCRIPTS, [record, ...records].slice(0, 20));
+  writeJson(KEYS.TRANSCRIPTS, [record, ...records].slice(0, 40));
 }
 
 export function loadTranscriptForCall(callId: string): StoredTranscriptRecord | null {
@@ -182,4 +218,14 @@ export function enqueuePendingFamilyAlert(alert: PendingFamilyAlert): PendingFam
 
 export function savePendingFamilyAlerts(queue: PendingFamilyAlert[]): void {
   writeJson(KEYS.PENDING_ALERTS, queue);
+}
+
+/**
+ * Deletes all stored call summaries, transcripts, and alerts immediately.
+ */
+export function clearAllStoredHistoryAndAlerts(): void {
+  removeKey(KEYS.CALL_SUMMARIES);
+  removeKey(KEYS.TRANSCRIPTS);
+  removeKey(KEYS.FAMILY_ALERTS);
+  removeKey(KEYS.PENDING_ALERTS);
 }

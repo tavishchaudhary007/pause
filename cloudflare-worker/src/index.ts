@@ -5,6 +5,7 @@
  * Endpoints:
  * - GET  /health               -> Health check
  * - POST /analyze              -> Calls Gemini with transcript / SMS text and returns strict JSON
+ * - POST /stt                  -> Forwards multipart audio chunk to Sarvam Saaras v4 STT
  * - POST /pair/create          -> Registers a 6-digit family pairing code
  * - POST /pair/join            -> Links family phone's FCM token to the 6-digit code
  * - POST /alert                -> Sends FCM push + stores metadata-only alert (NO transcript stored)
@@ -15,6 +16,7 @@ export interface Env {
   PAUSE_KV?: KVNamespace;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
+  SARVAM_API_KEY?: string;
   FIREBASE_SERVICE_ACCOUNT_JSON?: string;
 }
 
@@ -34,6 +36,7 @@ type AnalyzeRequest = {
   transcript?: string;
   source?: 'call' | 'sms';
   userLanguage?: 'hi' | 'en';
+  oneSided?: boolean;
 };
 
 type AnalyzeResponse = {
@@ -243,61 +246,101 @@ async function handleAnalyze(request: Request, env: Env): Promise<Response> {
     } satisfies AnalyzeResponse);
   }
 
-  const model = env.GEMINI_MODEL || 'gemini-2.5-flash';
-  const contextLabel = body.source === 'sms' ? 'SMS message' : 'last 30 seconds of phone call transcript';
+  const primaryModel = env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+  const candidateModels = Array.from(new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-3.8-flash']));
+  const contextLabel =
+    body.source === 'sms'
+      ? 'SMS message'
+      : body.oneSided
+        ? "last 30 seconds of ONLY the user's own speech during an earpiece/headset call (caller audio is NOT captured)"
+        : 'last 30 seconds of phone call transcript';
 
   const systemInstruction = [
     'You protect elderly Indian smartphone users (55+) from phone and SMS scams in Hindi, Hinglish, and Indian English.',
     `Analyze the ${contextLabel}.`,
+    body.oneSided
+      ? 'This transcript is ONE-SIDED (only what the user said on earpiece/headset). Treat reading 4-8 digits out loud, mentioning OTP/PIN/CVV/AnyDesk/QR scan/payment transfer, repeating KYC/arrest/CBI claims, or fearful pleading as high-risk scam compliance indicators.'
+      : '',
     'Return ONLY JSON matching the schema: {risk: 0-100, scam_type: one of [fake_bank_kyc, electricity_cutoff, digital_arrest, courier_customs, family_emergency, investment, none], reasons: [short strings], language_detected}.',
     'Keep each reason short, plain, and clear (max 12 words).',
     'Normal delivery, medical, or family calls with no request for OTP, PIN, money, remote access, or threats must score below 35 with scam_type "none".',
-  ].join(' ');
+  ]
+    .filter(Boolean)
+    .join(' ');
 
-  const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model
-  )}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
+  let geminiRes: Response | null = null;
+  let lastStatus = 502;
+  let lastErrText = 'Unknown Gemini upstream error';
 
-  const geminiRes = await fetch(geminiUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [
-        {
-          role: 'user',
-          parts: [
+  for (const model of candidateModels) {
+    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model
+    )}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
+
+    const generationConfig: Record<string, unknown> = {
+      temperature: 0.1,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          risk: { type: 'INTEGER' },
+          scam_type: {
+            type: 'STRING',
+            enum: [...VALID_SCAM_TYPES],
+          },
+          reasons: {
+            type: 'ARRAY',
+            items: { type: 'STRING' },
+          },
+          language_detected: { type: 'STRING' },
+        },
+        required: ['risk', 'scam_type', 'reasons', 'language_detected'],
+      },
+    };
+
+    if (model === 'gemini-3.8-flash') {
+      generationConfig.thinkingConfig = { thinkingLevel: 'low' };
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6500);
+    try {
+      const attempt = await fetch(geminiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
             {
-              text: `${systemInstruction}\n\nTranscript/Text:\n"""\n${transcript.slice(-3000)}\n"""`,
+              role: 'user',
+              parts: [
+                {
+                  text: `${systemInstruction}\n\nTranscript/Text:\n"""\n${transcript.slice(-3000)}\n"""`,
+                },
+              ],
             },
           ],
-        },
-      ],
-      generationConfig: {
-        temperature: 0.1,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: 'OBJECT',
-          properties: {
-            risk: { type: 'INTEGER' },
-            scam_type: {
-              type: 'STRING',
-              enum: [...VALID_SCAM_TYPES],
-            },
-            reasons: {
-              type: 'ARRAY',
-              items: { type: 'STRING' },
-            },
-            language_detected: { type: 'STRING' },
-          },
-          required: ['risk', 'scam_type', 'reasons', 'language_detected'],
-        },
-      },
-    }),
-  });
+          generationConfig,
+        }),
+        signal: controller.signal,
+      });
 
-  if (!geminiRes.ok) {
-    const errText = await geminiRes.text();
-    return jsonResponse({ error: `Gemini upstream ${geminiRes.status}`, detail: errText }, 502);
+      if (attempt.ok) {
+        geminiRes = attempt;
+        break;
+      }
+
+      lastStatus = attempt.status;
+      lastErrText = await attempt.text();
+    } catch (err) {
+      lastStatus = 504;
+      lastErrText = err instanceof Error ? err.message : 'Upstream timeout';
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  if (!geminiRes) {
+    return jsonResponse({ error: `Gemini upstream ${lastStatus}`, detail: lastErrText }, 502);
   }
 
   const payload = (await geminiRes.json()) as {
@@ -325,6 +368,93 @@ async function handleAnalyze(request: Request, env: Env): Promise<Response> {
   };
 
   return jsonResponse(result);
+}
+
+const SARVAM_KEYTERMS = [
+  'OTP',
+  'UPI PIN',
+  'AnyDesk',
+  'TeamViewer',
+  'KYC',
+  'CBI',
+  'digital arrest',
+  'RBI',
+  'customs',
+  'bijli',
+  'account block',
+];
+
+async function handleStt(request: Request, env: Env): Promise<Response> {
+  if (!env.SARVAM_API_KEY) {
+    return jsonResponse({ error: 'SARVAM_API_KEY secret is not configured on Worker' }, 503);
+  }
+
+  const incomingForm = await request.formData().catch(() => null);
+  const file = incomingForm?.get('file');
+  if (!file || typeof file === 'string') {
+    return jsonResponse({ error: 'Multipart form field "file" is required' }, 400);
+  }
+
+  const outgoingForm = new FormData();
+  const filename = (file as File).name || 'chunk.m4a';
+  outgoingForm.append('file', file, filename);
+  outgoingForm.append('model', 'saaras:v4');
+  outgoingForm.append('mode', 'codemix');
+  outgoingForm.append('language_code', 'unknown');
+  outgoingForm.append('keyterms', JSON.stringify(SARVAM_KEYTERMS));
+
+  const sarvamRes = await fetch('https://api.sarvam.ai/speech-to-text', {
+    method: 'POST',
+    headers: {
+      'api-subscription-key': env.SARVAM_API_KEY,
+    },
+    body: outgoingForm,
+  });
+
+  if (sarvamRes.status === 403) {
+    const detail = await sarvamRes.text().catch(() => '');
+    return jsonResponse(
+      {
+        error: 'Sarvam API key is invalid or unauthorized (403). Check SARVAM_API_KEY on Worker.',
+        code: 403,
+        detail,
+      },
+      403
+    );
+  }
+
+  if (sarvamRes.status === 429) {
+    const detail = await sarvamRes.text().catch(() => '');
+    return jsonResponse(
+      {
+        error: 'Sarvam rate limit reached or credits exhausted (429).',
+        code: 429,
+        detail,
+      },
+      429
+    );
+  }
+
+  if (!sarvamRes.ok) {
+    const detail = await sarvamRes.text().catch(() => '');
+    return jsonResponse(
+      { error: `Sarvam upstream ${sarvamRes.status}`, detail },
+      502
+    );
+  }
+
+  const data = (await sarvamRes.json().catch(() => ({}))) as {
+    transcript?: string;
+    language_code?: string;
+  };
+
+  return jsonResponse({
+    transcript: typeof data.transcript === 'string' ? data.transcript.trim() : '',
+    language_code:
+      typeof data.language_code === 'string' && data.language_code.trim().length > 0
+        ? data.language_code.trim()
+        : 'unknown',
+  });
 }
 
 async function handlePairCreate(request: Request, env: Env): Promise<Response> {
@@ -478,6 +608,9 @@ export default {
       }
       if (request.method === 'POST' && url.pathname === '/analyze') {
         return await handleAnalyze(request, env);
+      }
+      if (request.method === 'POST' && url.pathname === '/stt') {
+        return await handleStt(request, env);
       }
       if (request.method === 'POST' && url.pathname === '/pair/create') {
         return await handlePairCreate(request, env);
