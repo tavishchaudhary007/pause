@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Mic, Shield, Volume2 } from 'lucide-react-native';
+import { IdentitySetupCard } from '../../components/IdentitySetupCard';
 import { FadeRiseView } from '../../components/Motion';
 import { Wordmark } from '../../components/Wordmark';
 import { APP_CONFIG } from '../../constants/app';
@@ -98,6 +99,10 @@ export function ModeSelectionScreen() {
             सुनने के लिए दबाएं · Listen in Hindi
           </Text>
         </Pressable>
+      </FadeRiseView>
+
+      <FadeRiseView delayMs={100}>
+        <IdentitySetupCard compact />
       </FadeRiseView>
 
       <FadeRiseView delayMs={120}>

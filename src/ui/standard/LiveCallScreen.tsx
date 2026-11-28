@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { X } from 'lucide-react-native';
+import { AiOfflineBanner } from '../../components/AiOfflineBanner';
 import { FlaggedTranscriptText } from '../../components/FlaggedTranscriptText';
 import {
   BreathingDot,
@@ -16,8 +18,9 @@ import {
   QuietThinkingLine,
   RiskMeterBar,
 } from '../../components/Motion';
+import { WebVoiceFallbackBar } from '../../components/WebVoiceFallbackBar';
 import { usePause } from '../../hooks/usePause';
-import { SCAM_TYPE_LABELS } from '../../i18n/strings';
+import { SCAM_TYPE_LABELS, NEUTRAL_LABELS, t } from '../../i18n/strings';
 import { triggerLightHaptic } from '../../services/haptics';
 import { getRiskVisual, usePauseTheme } from '../../theme/pauseTheme';
 import { useSystemInsets } from '../../theme/useSystemInsets';
@@ -113,6 +116,7 @@ export function LiveCallScreen() {
           </Text>
         </View>
       )}
+      <AiOfflineBanner />
       {riskFrozen && (
         <View style={[styles.bannerNote, { borderColor: colors.hairline, borderLeftColor: colors.careful }]}>
           <Text style={[styles.bannerText, { color: colors.muted }, font('body', settings.language)]}>
@@ -138,7 +142,7 @@ export function LiveCallScreen() {
           </Text>
         </View>
       ) : null}
-      {liveSession?.mode === 'real' && !accessibilityEnabled && (
+      {Platform.OS === 'android' && liveSession?.mode === 'real' && !accessibilityEnabled && (
         <Pressable
           accessibilityRole="button"
           onPress={() => {
@@ -334,6 +338,8 @@ export function LiveCallScreen() {
           )}
         </View>
       </FadeRiseView>
+
+      <WebVoiceFallbackBar compact />
 
       {/* Calm Pause Warning Note (full width with thin colored left border) */}
       {lastWarningText ? (
@@ -744,11 +750,12 @@ export function LiveCallScreen() {
         visible={familyConfirmOpen}
         language={settings.language}
         title={isHi ? 'परिवार को अलर्ट भेजें?' : 'Send family alert?'}
-        message={
-          isHi
-            ? `${settings.familyContactName || 'परिवार'} को केवल रिस्क स्कोर और स्कैम प्रकार भेजा जाएगा — ट्रांसक्रिप्ट कभी साझा नहीं होता।`
-            : `Shares only risk score and scam type with ${settings.familyContactName || 'your family contact'}. Call transcripts are never sent.`
-        }
+        message={t('familyConfirmNotice', {
+          lang: settings.language,
+          name:
+            settings.familyContactName.trim() ||
+            NEUTRAL_LABELS.familyContact[settings.language],
+        })}
         confirmLabel={isHi ? 'अलर्ट भेजें' : 'Send alert'}
         cancelLabel={isHi ? 'रद्द करें' : 'Cancel'}
         onCancel={() => setFamilyConfirmOpen(false)}
@@ -1023,6 +1030,9 @@ const styles = StyleSheet.create({
   guideSheet: {
     borderWidth: 1,
     gap: 12,
+    maxWidth: 400,
+    width: '100%',
+    alignSelf: 'center',
   },
   guideHeader: {
     flexDirection: 'row',

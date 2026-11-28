@@ -2,17 +2,24 @@ import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ArrowLeft, Lock } from 'lucide-react-native';
 import { CalmSwitch } from '../../components/CalmSwitch';
+import { IdentitySetupCard } from '../../components/IdentitySetupCard';
 import { FadeRiseView } from '../../components/Motion';
+import { CONTACT_RELATIONS } from '../../constants/profileOptions';
 import { usePause } from '../../hooks/usePause';
+import { t } from '../../i18n/strings';
 import { registerPairingCodeOnWorker } from '../../services/cloudApi';
 import { triggerLightHaptic } from '../../services/haptics';
+import { hasExplicitDisplayName } from '../../storage/profileModel';
 import { usePauseTheme } from '../../theme/pauseTheme';
 import { useSystemInsets } from '../../theme/useSystemInsets';
+import type { ContactRelation } from '../../types/pause';
 import { PinLockModal } from '../shared/PinLockModal';
 
 export function SettingsScreen() {
   const {
     settings,
+    profile,
+    contacts,
     updateSettings,
     switchUiMode,
     lockSimpleModeWithPin,
@@ -26,6 +33,8 @@ export function SettingsScreen() {
     callScreeningRoleHeld,
     requestCallScreeningPermission,
     firebaseReady,
+    getDisplayName,
+    saveFamilyContact,
   } = usePause();
 
   const { colors, spacing, radius, font } = usePauseTheme();
@@ -33,6 +42,9 @@ export function SettingsScreen() {
   const isHi = settings.language === 'hi';
   const [workerDraft, setWorkerDraft] = useState(settings.workerUrl);
   const [contactName, setContactName] = useState(settings.familyContactName);
+  const [contactRelation, setContactRelation] = useState<ContactRelation>(
+    settings.familyContactRelation ?? contacts[0]?.relation ?? 'Other'
+  );
   const [contactPhone, setContactPhone] = useState(settings.familyContactPhone);
   const [savedNote, setSavedNote] = useState('');
   const [pinModalAction, setPinModalAction] = useState<
@@ -41,15 +53,43 @@ export function SettingsScreen() {
 
   const handleSave = () => {
     triggerLightHaptic();
+    const trimmedName = contactName.trim();
+    const trimmedPhone = contactPhone.trim();
+
     updateSettings({
       workerUrl: workerDraft.trim(),
       workerUrlCustomized: true,
-      familyContactName: contactName.trim() || 'Rohan',
-      familyContactPhone: contactPhone.trim(),
+      familyContactRelation: contactRelation,
+      ...(!trimmedName && !trimmedPhone
+        ? { familyContactName: '', familyContactPhone: '' }
+        : {}),
     });
-    if (workerDraft.trim()) {
-      void registerPairingCodeOnWorker(workerDraft.trim(), settings.pairingCode, 'Papa');
+
+    if (trimmedPhone && !trimmedName) {
+      setSavedNote(t('blankContactPrompt', { lang: settings.language }));
+      return;
     }
+
+    if (trimmedName) {
+      saveFamilyContact({
+        name: trimmedName,
+        relation: contactRelation,
+        phone: trimmedPhone,
+      });
+    }
+
+    if (workerDraft.trim()) {
+      if (!hasExplicitDisplayName(profile)) {
+        setSavedNote(t('askAddressAs', { lang: settings.language }));
+        return;
+      }
+      void registerPairingCodeOnWorker(
+        workerDraft.trim(),
+        settings.pairingCode,
+        getDisplayName(settings.language)
+      );
+    }
+
     setSavedNote(isHi ? 'सेटिंग्स सेव हो गईं।' : 'Settings saved.');
   };
 
@@ -198,11 +238,44 @@ export function SettingsScreen() {
             onValueChange={(v) => updateSettings({ familyAlertsOptIn: v })}
           />
         </View>
+        <View style={styles.chipGrid}>
+          {CONTACT_RELATIONS.map((rel) => {
+            const active = contactRelation === rel.value;
+            return (
+              <Pressable
+                key={rel.value}
+                accessibilityRole="button"
+                style={[
+                  styles.chip,
+                  {
+                    backgroundColor: active ? colors.ink : colors.bg,
+                    borderColor: active ? colors.ink : colors.hairline,
+                    borderRadius: radius.pill,
+                  },
+                ]}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setContactRelation(rel.value);
+                }}
+              >
+                <Text
+                  style={[
+                    styles.chipText,
+                    { color: active ? colors.onInk : colors.ink },
+                    font('medium', settings.language),
+                  ]}
+                >
+                  {isHi ? rel.hi : rel.en}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
         <TextInput
           style={[styles.input, { backgroundColor: colors.bg, color: colors.ink, borderColor: colors.hairline, borderRadius: radius.input }, font('body', settings.language)]}
           value={contactName}
           onChangeText={setContactName}
-          placeholder="Family contact name"
+          placeholder={isHi ? 'परिवार के संपर्क का नाम' : 'Family contact name'}
           placeholderTextColor={colors.muted}
         />
         <TextInput
@@ -210,13 +283,15 @@ export function SettingsScreen() {
           value={contactPhone}
           onChangeText={setContactPhone}
           keyboardType="phone-pad"
-          placeholder="Family phone number"
+          placeholder={isHi ? 'परिवार का फ़ोन नंबर' : 'Family phone number'}
           placeholderTextColor={colors.muted}
         />
         <Text style={[styles.smallHelper, { color: colors.muted }, font('digits', 'en')]}>
           Code {settings.pairingCode} · FCM {firebaseReady ? 'Ready' : 'Fallback'}
         </Text>
       </View>
+
+      <IdentitySetupCard />
 
       <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.hairline, borderRadius: radius.card }]}>
         <Text style={[styles.cardHeading, { color: colors.ink }, font('medium', 'en')]}>
@@ -406,6 +481,9 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   switchLabel: { flex: 1, fontSize: 22, lineHeight: 30 },
+  chipGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: { borderWidth: 1, paddingHorizontal: 14, paddingVertical: 8 },
+  chipText: { fontSize: 16, lineHeight: 22 },
   input: {
     borderWidth: 1,
     paddingHorizontal: 16,

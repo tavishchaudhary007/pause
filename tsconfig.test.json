@@ -14,12 +14,14 @@
   },
   "include": [
     "src/constants/app.ts",
+    "src/constants/profileOptions.ts",
     "src/types/pause.ts",
     "src/engine/riskEngine.ts",
     "src/engine/voiceCommands.ts",
     "src/engine/modeHelpers.ts",
     "src/engine/navigationHistory.ts",
     "src/i18n/strings.ts",
+    "src/storage/profileModel.ts",
     "src/storage/transcriptRetention.ts"
   ]
 }

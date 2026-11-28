@@ -218,6 +218,9 @@ const styles = StyleSheet.create({
   sheet: {
     borderWidth: 1,
     gap: 14,
+    maxWidth: 400,
+    width: '100%',
+    alignSelf: 'center',
   },
   titleRow: {
     flexDirection: 'row',

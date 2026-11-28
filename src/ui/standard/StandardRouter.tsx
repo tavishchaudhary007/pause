@@ -15,6 +15,8 @@ import { SettingsScreen } from './SettingsScreen';
 import { SmsCheckScreen } from './SmsCheckScreen';
 import { StandardHeader } from './components/StandardHeader';
 import { StandardTabBar } from './components/StandardTabBar';
+import { LiveVoiceScreen } from '../web/LiveVoiceScreen';
+import { WebCallRoomScreen } from '../web/WebCallRoomScreen';
 
 export function StandardRouter() {
   const { screen, standardTab, navigate, goBack, settings, riskScore } = usePause();
@@ -82,6 +84,10 @@ export function StandardRouter() {
         return <SettingsScreen />;
       case 'live_call':
         return <LiveCallScreen />;
+      case 'live_voice':
+        return <LiveVoiceScreen />;
+      case 'web_call':
+        return <WebCallRoomScreen />;
       case 'after_call':
         return <CallSummaryScreen />;
       case 'report':
@@ -105,14 +111,16 @@ export function StandardRouter() {
       dangerBg={colors.dangerBg}
       style={styles.container}
     >
-      <StandardHeader
-        isHome={screen === 'home'}
-        language={settings.language}
-        title={headerMeta.title}
-        onBack={headerMeta.onBack}
-        onOpenSettings={() => navigate('settings')}
-        dangerSurface={isDangerLive}
-      />
+      {screen !== 'live_voice' && screen !== 'web_call' && (
+        <StandardHeader
+          isHome={screen === 'home'}
+          language={settings.language}
+          title={headerMeta.title}
+          onBack={headerMeta.onBack}
+          onOpenSettings={() => navigate('settings')}
+          dangerSurface={isDangerLive}
+        />
+      )}
 
       <View style={styles.body}>{renderScreen()}</View>
 

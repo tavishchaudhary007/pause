@@ -1,4 +1,5 @@
 import * as Haptics from 'expo-haptics';
+import { Vibration } from 'react-native';
 
 /**
  * Light tactile confirmation on routine button taps and navigation controls.
@@ -19,5 +20,16 @@ export function triggerDangerHaptic(): void {
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
   } catch {
     // Non-fatal on devices/simulators without a haptic motor.
+  }
+}
+
+/**
+ * Plays a multi-step vibration cadence (e.g. long-short-long cheek warning during earpiece calls).
+ */
+export function vibratePattern(pattern: number[]): void {
+  try {
+    Vibration.vibrate(pattern);
+  } catch {
+    // Ignore on platforms without a vibrator.
   }
 }

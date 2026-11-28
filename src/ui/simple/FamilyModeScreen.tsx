@@ -1,11 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ArrowLeft, Phone, Volume2 } from 'lucide-react-native';
+import { IdentitySetupCard } from '../../components/IdentitySetupCard';
 import { FadeRiseView } from '../../components/Motion';
 import { usePause } from '../../hooks/usePause';
-import { getPrompts, SCAM_TYPE_LABELS } from '../../i18n/strings';
+import { getPrompts, SCAM_TYPE_LABELS, t } from '../../i18n/strings';
+import { hasExplicitDisplayName } from '../../storage/profileModel';
+import { openWhatsAppFamilyFallback } from '../../services/familyAlerts';
 import { triggerLightHaptic } from '../../services/haptics';
 import { speakCalmly } from '../../services/speechService';
+import { navigateWebPath } from '../../services/webRoute';
 import { getRiskVisual, usePauseTheme } from '../../theme/pauseTheme';
 import { useSystemInsets } from '../../theme/useSystemInsets';
 
@@ -13,6 +17,8 @@ export function FamilyModeScreen() {
   const {
     settings,
     updateSettings,
+    profile,
+    getDisplayName,
     familyAlerts,
     firebaseReady,
     linkFamilyPairingCode,
@@ -27,8 +33,9 @@ export function FamilyModeScreen() {
   const { colors, spacing, radius, font } = usePauseTheme();
   const insets = useSystemInsets();
   const isHi = settings.language === 'hi';
+  const displayName = getDisplayName(settings.language);
   const [codeInput, setCodeInput] = useState(settings.pairedFamilyCode || '');
-  const [papaPhone, setPapaPhone] = useState(settings.familyContactPhone || '');
+  const [protectedPhone, setProtectedPhone] = useState(settings.familyContactPhone || '');
   const [linkStatus, setLinkStatus] = useState('');
 
   useEffect(() => {
@@ -38,11 +45,11 @@ export function FamilyModeScreen() {
     void speakCalmly(spoken, settings.language, { interrupt: false });
   }, [familyAlerts.length, isHi, settings.language]);
 
-  const handleCallPapa = async () => {
+  const handleCallProtectedPerson = async () => {
     triggerLightHaptic();
-    const target = (papaPhone || settings.familyContactPhone).replace(/[^\d+]/g, '');
+    const target = (protectedPhone || settings.familyContactPhone).replace(/[^\d+]/g, '');
     if (!target) {
-      const msg = isHi ? 'Kripya neeche Papa ka phone number daalein.' : 'Please enter Papa phone number below.';
+      const msg = t('enterMemberPhone', { lang: settings.language, name: displayName });
       setLinkStatus(msg);
       await speakCalmly(msg, settings.language);
       return;
@@ -104,13 +111,15 @@ export function FamilyModeScreen() {
       <Pressable
         accessibilityRole="button"
         style={[styles.primaryPill, { backgroundColor: colors.ink, borderRadius: radius.pill }]}
-        onPress={() => void handleCallPapa()}
+        onPress={() => void handleCallProtectedPerson()}
       >
         <Phone size={24} strokeWidth={1.5} color={colors.onInk} />
         <Text style={[styles.bigBtnText, { color: colors.onInk }, font('semibold', settings.language)]}>
-          {isHi ? 'पापा को कॉल करें' : 'Call Papa'}
+          {t('callMemberButton', { lang: settings.language, name: displayName })}
         </Text>
       </Pressable>
+
+      {!hasExplicitDisplayName(profile) && <IdentitySetupCard compact />}
 
       {/* Pairing Code */}
       <View
@@ -165,9 +174,9 @@ export function FamilyModeScreen() {
             { backgroundColor: colors.bg, color: colors.ink, borderColor: colors.hairline, borderRadius: radius.input },
             font('digits', 'en'),
           ]}
-          value={papaPhone}
+          value={protectedPhone}
           onChangeText={(val) => {
-            setPapaPhone(val);
+            setProtectedPhone(val);
             updateSettings({ familyContactPhone: val });
           }}
           keyboardType="phone-pad"
@@ -257,6 +266,18 @@ export function FamilyModeScreen() {
                 <Text style={[styles.alertBody, { color: colors.ink }, font('body', settings.language, item.message)]}>
                   {item.message}
                 </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  style={[styles.smallOutlinePill, { borderColor: colors.ink, borderRadius: radius.pill, marginTop: 6 }]}
+                  onPress={() => {
+                    triggerLightHaptic();
+                    void openWhatsAppFamilyFallback(settings.familyContactPhone, item.message);
+                  }}
+                >
+                  <Text style={[styles.smallBtnText, { color: colors.ink }, font('medium', 'en')]}>
+                    Send on WhatsApp
+                  </Text>
+                </Pressable>
               </View>
             );
           })
@@ -271,7 +292,7 @@ export function FamilyModeScreen() {
             void sendFallbackWhatsApp();
           }}
         >
-          <Text style={[styles.smallBtnText, { color: colors.ink }, font('medium', 'en')]}>WhatsApp Alert</Text>
+          <Text style={[styles.smallBtnText, { color: colors.ink }, font('medium', 'en')]}>Send on WhatsApp</Text>
         </Pressable>
         <Pressable
           style={[styles.smallOutlinePill, { borderColor: colors.ink, backgroundColor: colors.surface, borderRadius: radius.pill }]}
@@ -283,6 +304,20 @@ export function FamilyModeScreen() {
           <Text style={[styles.smallBtnText, { color: colors.ink }, font('medium', 'en')]}>SMS Alert</Text>
         </Pressable>
       </View>
+
+      {Platform.OS === 'web' && (
+        <Pressable
+          style={[styles.outlinePill, { borderColor: colors.ink, backgroundColor: colors.surface, borderRadius: radius.pill }]}
+          onPress={() => {
+            triggerLightHaptic();
+            navigateWebPath(`/family?code=${settings.pairingCode}`);
+          }}
+        >
+          <Text style={[styles.medBtnText, { color: colors.ink }, font('medium', 'en')]}>
+            Open /family Web Push view
+          </Text>
+        </Pressable>
+      )}
     </ScrollView>
   );
 }

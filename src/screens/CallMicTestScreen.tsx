@@ -12,7 +12,7 @@ import {
   ExpoSpeechRecognitionModule,
   useSpeechRecognitionEvent,
   type ExpoSpeechRecognitionErrorCode,
-} from 'expo-speech-recognition';
+} from '../services/nativeAudioHooks';
 import { FadeRiseView, RiskMeterBar } from '../components/Motion';
 import { APP_CONFIG } from '../constants/app';
 import { isCallScreeningRoleHeld, isServiceEnabled } from '../../modules/pause-audio';

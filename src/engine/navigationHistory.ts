@@ -38,6 +38,8 @@ export function resolveParentFallbackScreen(
     case 'settings':
     case 'family_mode':
     case 'live_call':
+    case 'live_voice':
+    case 'web_call':
     default:
       return 'home';
   }

@@ -1,46 +1,46 @@
-import { createMMKV, type MMKV } from 'react-native-mmkv';
+import { kvGetString, kvRemove, kvSetString } from './kvStore';
 import { APP_CONFIG } from '../constants/app';
+import {
+  DEFAULT_USER_PROFILE,
+  getDisplayNameFromProfile,
+  hasExplicitDisplayName,
+  migrateLegacyProfileAndSettings,
+  sanitizeMigratedContacts,
+} from './profileModel';
 import {
   buildExpiryTimestamp,
   purgeExpiredTranscriptRecords,
 } from './transcriptRetention';
 import type {
+  AppLanguage,
   AppSettings,
   CallSummary,
   FamilyAlertItem,
   PendingFamilyAlert,
   StoredTranscriptRecord,
   TrustedContact,
+  UserProfile,
 } from '../types/pause';
 
-export { buildExpiryTimestamp };
+export {
+  buildExpiryTimestamp,
+  getDisplayNameFromProfile,
+  hasExplicitDisplayName,
+};
 
 const KEYS = {
   SETTINGS: 'pause.settings.v1',
+  PROFILE: 'pause.profile.v1',
   CONTACTS: 'pause.contacts.v1',
   CALL_SUMMARIES: 'pause.summaries.v1',
   TRANSCRIPTS: 'pause.transcripts.v1',
   FAMILY_ALERTS: 'pause.family_alerts.v1',
   PENDING_ALERTS: 'pause.pending_alerts.v1',
+  MIGRATION_V2: 'pause.migration_no_defaults.v1',
 } as const;
 
-// In-memory fallback when running under Jest / Node unit tests without native JSI.
-const memoryMap = new Map<string, string>();
-let mmkvInstance: MMKV | null = null;
-
-function getStorage(): MMKV | null {
-  if (mmkvInstance) return mmkvInstance;
-  try {
-    mmkvInstance = createMMKV({ id: 'pause-guardian-storage' });
-    return mmkvInstance;
-  } catch {
-    return null;
-  }
-}
-
 function readJson<T>(key: string, fallback: T): T {
-  const store = getStorage();
-  const raw = store ? store.getString(key) : memoryMap.get(key);
+  const raw = kvGetString(key);
   if (!raw) return fallback;
   try {
     return JSON.parse(raw) as T;
@@ -50,22 +50,11 @@ function readJson<T>(key: string, fallback: T): T {
 }
 
 function writeJson<T>(key: string, value: T): void {
-  const serialized = JSON.stringify(value);
-  const store = getStorage();
-  if (store) {
-    store.set(key, serialized);
-  } else {
-    memoryMap.set(key, serialized);
-  }
+  kvSetString(key, JSON.stringify(value));
 }
 
 function removeKey(key: string): void {
-  const store = getStorage();
-  if (store) {
-    store.remove(key);
-  } else {
-    memoryMap.delete(key);
-  }
+  kvRemove(key);
 }
 
 export function generateSixDigitPairingCode(): string {
@@ -93,8 +82,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   familyAlertsOptIn: false,
   pairingCode: generateSixDigitPairingCode(),
   pairedFamilyCode: '',
-  familyContactName: 'Rohan',
+  familyContactName: '',
+  familyContactRelation: undefined,
   familyContactPhone: '',
+  profileSetupCompleted: false,
+  needsIdentitySetup: false,
   workerUrl: APP_CONFIG.DEFAULT_WORKER_URL,
   workerUrlCustomized: false,
   useSarvamStt: false,
@@ -104,7 +96,67 @@ export const DEFAULT_SETTINGS: AppSettings = {
   permissionsExplained: false,
 };
 
+export function runLegacyMigrationOnce(): void {
+  if (kvGetString(KEYS.MIGRATION_V2) === '1') return;
+
+  const storedSettings = readJson<Partial<AppSettings>>(KEYS.SETTINGS, {});
+  const rawProfile = kvGetString(KEYS.PROFILE)
+    ? readJson<Partial<UserProfile>>(KEYS.PROFILE, {})
+    : null;
+  const rawContacts = readJson<unknown>(KEYS.CONTACTS, []);
+
+  const migrated = migrateLegacyProfileAndSettings({
+    storedSettings,
+    storedProfile: rawProfile,
+    storedContacts: rawContacts,
+  });
+
+  if (migrated.migrated) {
+    writeJson(KEYS.PROFILE, migrated.profile);
+    writeJson(KEYS.CONTACTS, migrated.contacts);
+    writeJson(KEYS.SETTINGS, {
+      ...DEFAULT_SETTINGS,
+      ...storedSettings,
+      ...migrated.settingsPatch,
+    });
+  } else if (rawContacts && Array.isArray(rawContacts) && migrated.contacts.length > 0) {
+    writeJson(KEYS.CONTACTS, migrated.contacts);
+  }
+
+  kvSetString(KEYS.MIGRATION_V2, '1');
+}
+
+export function loadProfile(): UserProfile {
+  runLegacyMigrationOnce();
+  const stored = readJson<Partial<UserProfile>>(KEYS.PROFILE, {});
+  const settingsLang = readJson<Partial<AppSettings>>(KEYS.SETTINGS, {}).language;
+  return {
+    protectedName: stored.protectedName?.trim() ?? DEFAULT_USER_PROFILE.protectedName,
+    addressAs: stored.addressAs?.trim() ?? DEFAULT_USER_PROFILE.addressAs,
+    language: stored.language ?? settingsLang ?? DEFAULT_USER_PROFILE.language,
+  };
+}
+
+export function saveProfile(next: UserProfile): UserProfile {
+  const normalized: UserProfile = {
+    protectedName: next.protectedName.trim(),
+    addressAs: next.addressAs.trim(),
+    language: next.language,
+  };
+  writeJson(KEYS.PROFILE, normalized);
+  return normalized;
+}
+
+export function getDisplayName(
+  profile?: Partial<UserProfile> | null,
+  lang?: AppLanguage
+): string {
+  const resolvedProfile = profile ?? loadProfile();
+  return getDisplayNameFromProfile(resolvedProfile, lang ?? resolvedProfile.language);
+}
+
 export function loadSettings(): AppSettings {
+  runLegacyMigrationOnce();
   const stored = readJson<Partial<AppSettings>>(KEYS.SETTINGS, {});
   const merged: AppSettings = {
     ...DEFAULT_SETTINGS,
@@ -132,9 +184,9 @@ export function saveSettings(next: AppSettings): void {
 }
 
 export function loadContacts(): TrustedContact[] {
-  return readJson<TrustedContact[]>(KEYS.CONTACTS, [
-    { id: 'default_rohan', name: 'Rohan', phone: '9800077889' },
-  ]);
+  runLegacyMigrationOnce();
+  const raw = readJson<unknown>(KEYS.CONTACTS, []);
+  return sanitizeMigratedContacts(raw).contacts;
 }
 
 export function saveContact(contact: TrustedContact): TrustedContact[] {

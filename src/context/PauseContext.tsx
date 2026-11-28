@@ -7,15 +7,22 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { AppState, BackHandler, Linking, Platform, Share, Vibration } from 'react-native';
-import NetInfo from '@react-native-community/netinfo';
-import { setAudioModeAsync, useAudioRecorder, type AudioRecorder } from 'expo-audio';
-import * as Haptics from 'expo-haptics';
-import { useShareIntent } from 'expo-share-intent';
+import { AppState, BackHandler, Linking, Platform, Share } from 'react-native';
+import {
+  triggerDangerHaptic,
+  triggerLightHaptic,
+  vibratePattern,
+} from '../services/haptics';
 import {
   ExpoSpeechRecognitionModule,
+  isWebSpeechRecognitionSupported,
+  setAudioModeAsync,
+  useAudioRecorder,
   useSpeechRecognitionEvent,
-} from 'expo-speech-recognition';
+  type AudioRecorder,
+} from '../services/nativeAudioHooks';
+import { isInternetOnline, subscribeToNetworkChange } from '../services/networkStatus';
+import { useShareIntent } from '../services/shareIntent';
 import { DEMO_CALLS } from '../data/demoCalls';
 import {
   ONE_SIDED_CHEEK_VIBRATION,
@@ -47,20 +54,29 @@ import {
   matchRulesInText,
   shouldTriggerOneSidedDigitAlert,
 } from '../engine/riskEngine';
-import { matchVoiceCommand, parseWakeWordStart } from '../engine/voiceCommands';
 import {
+  extractCleanContactName,
+  matchVoiceCommand,
+  parseWakeWordStart,
+  type FuzzyCommandMatch,
+} from '../engine/voiceCommands';
+import {
+  NEUTRAL_LABELS,
   SCAM_TYPE_LABELS,
   STANDARD_ALERTS,
   buildOneLineSmsVerdict,
   buildTwoSentenceExplanation,
   getPrompts,
   maskPhoneNumber,
+  t,
 } from '../i18n/strings';
 import {
-  analyzeWithWorker,
+  analyzeWithWorkerWithStatus,
   fetchFamilyAlertsFromWorker,
+  fetchWebServerConfig,
   joinFamilyPairingOnWorker,
   registerPairingCodeOnWorker,
+  sendWebFamilyAlert,
   transcribeAudioChunkWithWorker,
 } from '../services/cloudApi';
 import { SARVAM_RECORDING_OPTIONS } from '../services/sarvamAudio';
@@ -109,17 +125,22 @@ import {
   buildExpiryTimestamp,
   clearAllStoredHistoryAndAlerts,
   generateSixDigitPairingCode,
+  getDisplayName as getStoredDisplayName,
+  hasExplicitDisplayName,
   loadCallSummaries,
   loadContacts,
   loadFamilyAlerts,
   loadPendingFamilyAlerts,
+  loadProfile,
   loadSettings,
   purgeExpiredTranscripts,
   saveCallSummary,
   saveCallTranscript24h,
   saveContact,
+  saveProfile,
   saveSettings,
 } from '../storage/mmkvStorage';
+import { DEMO_PROFILE } from '../storage/profileModel';
 import {
   addCallStateListener,
   addNotificationActionListener,
@@ -146,6 +167,7 @@ import type {
   AppScreen,
   AppSettings,
   CallSummary,
+  ContactRelation,
   DemoCallScript,
   FamilyAlertItem,
   LlmAnalysisResult,
@@ -155,12 +177,14 @@ import type {
   TranscriptEntry,
   TrustedContact,
   UiMode,
+  UserProfile,
   VoiceCommandIntent,
 } from '../types/pause';
 
 type DialogState =
   | 'idle'
   | 'awaiting_language'
+  | 'awaiting_address_as'
   | 'awaiting_family_name'
   | 'awaiting_family_number'
   | 'awaiting_family_confirm'
@@ -205,6 +229,15 @@ type PauseContextValue = {
   goBack: () => boolean;
   settings: AppSettings;
   updateSettings: (patch: Partial<AppSettings>) => void;
+  profile: UserProfile;
+  updateProfile: (patch: Partial<UserProfile>) => void;
+  getDisplayName: (lang?: AppLanguage) => string;
+  activeDemoProfile: typeof DEMO_PROFILE | null;
+  saveFamilyContact: (contact: {
+    name: string;
+    relation: ContactRelation;
+    phone: string;
+  }) => TrustedContact | null;
   selectInitialUiMode: (mode: UiMode) => void;
   switchUiMode: (nextMode: UiMode, pin?: string) => SwitchModeResult;
   lockSimpleModeWithPin: (pin: string) => boolean;
@@ -237,6 +270,24 @@ type PauseContextValue = {
   micBlockedDuringCall: boolean;
   lowConfidenceWarning: boolean;
   sttFallbackBanner: string;
+  aiKeyNotSetBanner: boolean;
+  triggerAiKeyNotSetBanner: () => void;
+  sttConfigured: boolean;
+  vapidPublicKey: string;
+  webSpeechAvailable: boolean;
+  webVoiceFallbackOpen: boolean;
+  setWebVoiceFallbackOpen: (open: boolean) => void;
+  submitTypedVoiceCommand: (text: string) => Promise<void>;
+  finalizeExternalSession: (params: {
+    entries: TranscriptEntry[];
+    riskScore: number;
+    scamType: ScamType;
+    reasons: string[];
+    startedAt: number;
+    callerLabel: string;
+    callerNumber?: string;
+    triggerFamilyAlert: boolean;
+  }) => Promise<void>;
   activeSttEngine: 'on_device' | 'sarvam' | 'vosk';
   audioRoute: AudioRoute;
   isOneSidedMode: boolean;
@@ -303,6 +354,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   const [screen, setScreen] = useState<AppScreen>('home');
   const [standardTab, setStandardTab] = useState<StandardTab>('home');
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [profile, setProfile] = useState<UserProfile>(() => loadProfile());
   const [contacts, setContacts] = useState<TrustedContact[]>(() => loadContacts());
   const [summaries, setSummaries] = useState<CallSummary[]>(() => loadCallSummaries());
   const [activeSummary, setActiveSummary] = useState<CallSummary | null>(
@@ -333,6 +385,15 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   const [micBlockedDuringCall, setMicBlockedDuringCall] = useState(false);
   const [lowConfidenceWarning, setLowConfidenceWarning] = useState(false);
   const [sttFallbackBanner, setSttFallbackBanner] = useState('');
+  const [aiKeyNotSetBanner, setAiKeyNotSetBanner] = useState(false);
+  const [sttConfigured, setSttConfigured] = useState(false);
+  const [vapidPublicKey, setVapidPublicKey] = useState('');
+  const [webSpeechAvailable, setWebSpeechAvailable] = useState<boolean>(
+    () => Platform.OS !== 'web' || isWebSpeechRecognitionSupported()
+  );
+  const [webVoiceFallbackOpen, setWebVoiceFallbackOpen] = useState<boolean>(
+    () => Platform.OS === 'web' && !isWebSpeechRecognitionSupported()
+  );
   const [activeSttEngine, setActiveSttEngine] = useState<'on_device' | 'sarvam' | 'vosk'>('on_device');
   const [audioRoute, setAudioRoute] = useState<AudioRoute>('speaker');
   const [accessibilityEnabled, setAccessibilityEnabled] = useState<boolean>(() => isServiceEnabled());
@@ -357,6 +418,8 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   // Refs for real-time ASR, LLM intervals, timers, and dialog state.
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
   const screenRef = useRef(screen);
   screenRef.current = screen;
   const navStackRef = useRef<AppScreen[]>([]);
@@ -378,8 +441,17 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   activeSummaryRef.current = activeSummary;
 
   const dialogStateRef = useRef<DialogState>('idle');
-  const pendingFuzzyIntentRef = useRef<{ intent: VoiceCommandIntent; label: string } | null>(null);
-  const draftContactRef = useRef<{ name: string; phone: string }>({ name: '', phone: '' });
+  const pendingFuzzyIntentRef = useRef<{
+    intent: VoiceCommandIntent;
+    label: string;
+    match?: FuzzyCommandMatch;
+  } | null>(null);
+  const draftContactRef = useRef<{
+    name: string;
+    relation: ContactRelation;
+    phone: string;
+  }>({ name: '', relation: 'Other', phone: '' });
+  const pendingAfterAddressAsRef = useRef<(() => Promise<void>) | null>(null);
   const missCountRef = useRef(0);
 
   const ignoredRuleIdsRef = useRef<Set<string>>(new Set());
@@ -438,7 +510,68 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       saveSettings(next);
       return next;
     });
+    if (patch.language) {
+      setProfile((prev) => {
+        const nextProf = { ...prev, language: patch.language! };
+        saveProfile(nextProf);
+        return nextProf;
+      });
+    }
   }, []);
+
+  const updateProfile = useCallback(
+    (patch: Partial<UserProfile>) => {
+      setProfile((prev) => {
+        const merged = { ...prev, ...patch };
+        const saved = saveProfile(merged);
+        profileRef.current = saved;
+        return saved;
+      });
+      if (patch.language) {
+        updateSettings({
+          language: patch.language,
+          profileSetupCompleted: true,
+          needsIdentitySetup: false,
+        });
+      } else {
+        updateSettings({
+          profileSetupCompleted: true,
+          needsIdentitySetup: false,
+        });
+      }
+    },
+    [updateSettings]
+  );
+
+  const getDisplayName = useCallback((langOverride?: AppLanguage): string => {
+    return getStoredDisplayName(
+      profileRef.current,
+      langOverride ?? settingsRef.current.language
+    );
+  }, []);
+
+  const saveFamilyContact = useCallback(
+    (input: { name: string; relation: ContactRelation; phone: string }): TrustedContact | null => {
+      const cleanName = input.name.trim();
+      if (!cleanName) return null;
+      const entry: TrustedContact = {
+        id: `contact_${Date.now()}`,
+        name: cleanName,
+        relation: input.relation || 'Other',
+        phone: input.phone.trim(),
+      };
+      const updated = saveContact(entry);
+      setContacts(updated);
+      updateSettings({
+        familyContactName: entry.name,
+        familyContactRelation: entry.relation,
+        familyContactPhone: entry.phone,
+        familyAlertsOptIn: true,
+      });
+      return entry;
+    },
+    [updateSettings]
+  );
 
   const selectInitialUiMode = useCallback(
     (mode: UiMode) => {
@@ -752,13 +885,34 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     updateSettings({ permissionsExplained: true });
   }, [updateSettings]);
 
+  const askAddressAsIfNeeded = useCallback(
+    async (onComplete?: () => Promise<void>) => {
+      const s = settingsRef.current;
+      if (hasExplicitDisplayName(profileRef.current) || s.profileSetupCompleted) {
+        if (onComplete) await onComplete();
+        return;
+      }
+      pendingAfterAddressAsRef.current = onComplete ?? null;
+      dialogStateRef.current = 'awaiting_address_as';
+      const prompt = t('askAddressAs', { lang: s.language });
+      setDialogPromptText(prompt);
+      await speakCalmly(prompt, s.language);
+    },
+    []
+  );
+
   const askLanguageOnceIfNeeded = useCallback(async () => {
-    if (settingsRef.current.languageAskedOnce || settingsRef.current.uiMode === 'standard') return;
-    dialogStateRef.current = 'awaiting_language';
-    const prompt = getPrompts('hi').askLanguage;
-    setDialogPromptText(prompt);
-    await speakCalmly(prompt, settingsRef.current.language);
-  }, []);
+    if (!settingsRef.current.languageAskedOnce && settingsRef.current.uiMode === 'simple') {
+      dialogStateRef.current = 'awaiting_language';
+      const prompt = getPrompts('hi').askLanguage;
+      setDialogPromptText(prompt);
+      await speakCalmly(prompt, settingsRef.current.language);
+      return;
+    }
+    if (settingsRef.current.uiMode === 'simple') {
+      await askAddressAsIfNeeded();
+    }
+  }, [askAddressAsIfNeeded]);
 
   const recalculateAndWarn = useCallback(
     async (nextEntries: TranscriptEntry[]) => {
@@ -804,10 +958,15 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
         familyAlertSentForSessionRef.current = true;
         const dispatch = await dispatchFamilyAlert({
           settings: s,
+          profile: profileRef.current,
           riskScore: evalResult.finalRisk,
           scamType: evalResult.scamType,
-          customMessage: 'Papa ek call par OTP ya PIN bol rahe the. Turant call kariye.',
+          customMessage: t('oneSidedAlert', {
+            lang,
+            name: getStoredDisplayName(profileRef.current, lang),
+          }),
         });
+        setFamilyAlerts(loadFamilyAlerts());
         if (dispatch.status === 'queued_offline') {
           setPendingAlertCount(loadPendingFamilyAlerts().length);
         }
@@ -830,8 +989,8 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
           );
 
           if (shouldVibrate) {
-            Vibration.vibrate(ONE_SIDED_CHEEK_VIBRATION);
-            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+            vibratePattern(ONE_SIDED_CHEEK_VIBRATION);
+            triggerDangerHaptic();
           }
 
           showScamAlertNotification({
@@ -864,8 +1023,8 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (shouldVibrate) {
-          Vibration.vibrate([0, 450, 150, 450, 150, 450]);
-          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+          vibratePattern([0, 450, 150, 450, 150, 450]);
+          triggerDangerHaptic();
         }
 
         showScamAlertNotification({
@@ -904,9 +1063,11 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
               familyAlertSentForSessionRef.current = true;
               const res = await dispatchFamilyAlert({
                 settings: settingsRef.current,
+                profile: profileRef.current,
                 riskScore: riskScoreRef.current,
                 scamType: scamTypeRef.current,
               });
+              setFamilyAlerts(loadFamilyAlerts());
               if (res.status === 'queued_offline') {
                 setPendingAlertCount(loadPendingFamilyAlerts().length);
               }
@@ -923,7 +1084,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
         setLastWarningText(warningText);
 
         if (shouldVibrate) {
-          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          triggerLightHaptic();
         }
 
         showScamAlertNotification({
@@ -978,10 +1139,12 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
         familyAlertSentForSessionRef.current = true;
         const dispatch = await dispatchFamilyAlert({
           settings: settingsRef.current,
+          profile: profileRef.current,
           riskScore: finalRisk,
           scamType: finalType,
           timestamp: endedAt,
         });
+        setFamilyAlerts(loadFamilyAlerts());
         if (dispatch.status === 'queued_offline') {
           setPendingAlertCount(loadPendingFamilyAlerts().length);
         }
@@ -1092,7 +1255,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       const session = liveSessionRef.current;
       if (session) {
         setSafeNumberOffer({
-          label: session.callerLabel || 'Trusted Caller',
+          label: session.callerLabel || NEUTRAL_LABELS.trustedCaller[lang],
           phone: session.callerNumber || '',
         });
       }
@@ -1199,6 +1362,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
 
     const res = await dispatchFamilyAlert({
       settings: effectiveSettings,
+      profile: profileRef.current,
       riskScore: targetRisk,
       scamType: targetType,
     });
@@ -1223,12 +1387,24 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     const risk = target?.riskScore ?? riskScoreRef.current ?? 75;
     const type = target?.scamType ?? scamTypeRef.current ?? 'fake_bank_kyc';
     const typeLabel = SCAM_TYPE_LABELS[type][s.language];
-    const message =
-      s.language === 'hi'
-        ? `Pause चेतावनी: संदिग्ध कॉल (${typeLabel}, Risk ${risk}/100) की सूचना। कृपया तुरंत बात करें।`
-        : `Pause Safety Warning: Flagged suspicious call (${typeLabel}, Risk ${risk}/100). Please check in before sharing any OTP or money.`;
+    const message = t('shareWarning', {
+      lang: s.language,
+      name: getStoredDisplayName(profileRef.current, s.language),
+      scamType: typeLabel,
+      risk,
+    });
 
     try {
+      if (Platform.OS === 'web') {
+        if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+          await navigator.share({ title: 'Pause Safety Alert', text: message });
+          return;
+        }
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(message);
+          return;
+        }
+      }
       await Share.share({ message });
     } catch {
       await openWhatsAppFamilyFallback(s.familyContactPhone, message);
@@ -1240,7 +1416,8 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     if (!picked || !picked.phone) return null;
     const contact: TrustedContact = {
       id: `contact_${Date.now()}`,
-      name: picked.name || 'Family Contact',
+      name: picked.name || NEUTRAL_LABELS.familyContact[settingsRef.current.language],
+      relation: 'Other',
       phone: picked.phone,
     };
     const nextContacts = saveContact(contact);
@@ -1279,17 +1456,21 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     let finalType = local.scamType;
     let finalReasons = [...local.reasons];
 
-    if (isOnlineRef.current && s.workerUrl.trim()) {
-      const llm = await analyzeWithWorker({
+    const hasRemoteAiEndpoint = Boolean(s.workerUrl.trim()) || Platform.OS === 'web';
+    if (isOnlineRef.current && hasRemoteAiEndpoint) {
+      const detailed = await analyzeWithWorkerWithStatus({
         workerUrl: s.workerUrl,
         transcript: clean,
         source: 'sms',
         userLanguage: lang,
       });
-      if (llm) {
-        finalRisk = Math.max(local.ruleScore, llm.risk);
-        if (llm.scam_type !== 'none') finalType = llm.scam_type;
-        finalReasons = Array.from(new Set([...local.reasons, ...llm.reasons])).slice(0, 4);
+      if (detailed.keyNotSet) {
+        setAiKeyNotSetBanner(true);
+      } else if (detailed.result) {
+        setAiKeyNotSetBanner(false);
+        finalRisk = Math.max(local.ruleScore, detailed.result.risk);
+        if (detailed.result.scam_type !== 'none') finalType = detailed.result.scam_type;
+        finalReasons = Array.from(new Set([...local.reasons, ...detailed.result.reasons])).slice(0, 4);
       }
     }
 
@@ -1760,6 +1941,22 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
         const nextEntries = [...entriesRef.current, entry];
         entriesRef.current = nextEntries;
         setEntries(nextEntries);
+        if (Platform.OS === 'web' && nextEntries.length === 2 && isOnlineRef.current) {
+          void analyzeWithWorkerWithStatus({
+            workerUrl: settingsRef.current.workerUrl,
+            transcript: nextEntries.map((e) => e.text).join(' '),
+            source: 'call',
+            userLanguage: settingsRef.current.language,
+          }).then((detailed) => {
+            if (detailed.keyNotSet) {
+              setAiKeyNotSetBanner(true);
+            } else if (detailed.result) {
+              setAiKeyNotSetBanner(false);
+              llmResultRef.current = detailed.result;
+              void recalculateAndWarn(entriesRef.current);
+            }
+          });
+        }
         await recalculateAndWarn(nextEntries);
       }
 
@@ -1781,7 +1978,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   );
 
   const executeIntent = useCallback(
-    async (intent: VoiceCommandIntent, spokenText: string) => {
+    async (intent: VoiceCommandIntent, spokenText: string, match?: FuzzyCommandMatch) => {
       const s = settingsRef.current;
       const lang = s.language;
       const prompts = getPrompts(lang);
@@ -1793,9 +1990,20 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       switch (intent) {
         case 'setup_family_alert': {
           if (isSimple) {
+            const rel = match?.relation ?? 'Other';
+            draftContactRef.current = { name: '', relation: rel, phone: '' };
             dialogStateRef.current = 'awaiting_family_name';
-            setDialogPromptText(prompts.askFamilyName);
-            await speakCalmly(prompts.askFamilyName, lang);
+            const askPrompt = match?.relation
+              ? t('askFamilyNameForRelation', {
+                  lang,
+                  relation:
+                    lang === 'hi'
+                      ? (match.relationPromptHi ?? rel.toLowerCase())
+                      : (match.relationPromptEn ?? rel.toLowerCase()),
+                })
+              : t('askFamilyNameGeneric', { lang });
+            setDialogPromptText(askPrompt);
+            await speakCalmly(askPrompt, lang);
           } else {
             navigate('family_mode');
           }
@@ -1900,28 +2108,61 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
             : 'Okay, I will speak in English from now on.',
           chosen
         );
+        await askAddressAsIfNeeded();
+        return;
+      }
+
+      if (state === 'awaiting_address_as') {
+        const cleaned = text.replace(/\b(naam|name|hai|is|bulate hain|call me)\b/gi, '').trim();
+        const isNameOnly = /\b(name only|keval naam|sirf naam|skip)\b/i.test(text);
+        updateProfile({ addressAs: isNameOnly ? '' : cleaned });
+        dialogStateRef.current = 'idle';
+        setDialogPromptText('');
+        playCommandChime();
+        const pendingCallback = pendingAfterAddressAsRef.current;
+        pendingAfterAddressAsRef.current = null;
+        if (pendingCallback) {
+          await pendingCallback();
+        } else {
+          const confirmMsg =
+            lang === 'hi'
+              ? 'Theek hai, maine aapki pehchan save kar li hai.'
+              : 'Okay, saved how your family addresses you.';
+          await speakCalmly(confirmMsg, lang);
+        }
         return;
       }
 
       if (state === 'awaiting_family_name') {
-        const cleanedName = text.replace(/\b(naam|name|mera beta|bete)\b/gi, '').trim() || 'Rohan';
+        const cleanedName = extractCleanContactName(text);
+        if (!cleanedName) {
+          const reAsk = t('blankContactPrompt', { lang });
+          setDialogPromptText(reAsk);
+          await speakCalmly(reAsk, lang);
+          return;
+        }
         const matched = contacts.find(
           (c) => c.name.toLowerCase() === cleanedName.toLowerCase()
         );
         if (matched && matched.phone) {
-          draftContactRef.current = { name: matched.name, phone: matched.phone };
+          draftContactRef.current = {
+            name: matched.name,
+            relation: matched.relation || draftContactRef.current.relation,
+            phone: matched.phone,
+          };
           dialogStateRef.current = 'awaiting_family_confirm';
           const q = prompts.confirmContact(matched.name, maskPhoneNumber(matched.phone));
           setDialogPromptText(q);
           playCommandChime();
           await speakCalmly(q, lang);
         } else {
-          draftContactRef.current = { name: cleanedName, phone: '' };
+          draftContactRef.current = {
+            name: cleanedName,
+            relation: draftContactRef.current.relation || 'Other',
+            phone: '',
+          };
           dialogStateRef.current = 'awaiting_family_number';
-          const askNum =
-            lang === 'hi'
-              ? `${cleanedName} ka 10 ankon ka phone number boliye ya screen par likhiye.`
-              : `Please say or type ${cleanedName}'s 10 digit phone number.`;
+          const askNum = t('askNumberForName', { lang, name: cleanedName });
           setDialogPromptText(askNum);
           playCommandChime();
           await speakCalmly(askNum, lang);
@@ -1947,16 +2188,26 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
 
       if (state === 'awaiting_family_confirm') {
         if (cmdMatch?.intent === 'confirm_yes') {
-          const { name, phone } = draftContactRef.current;
+          const { name, relation, phone } = draftContactRef.current;
+          const cleanContactName = name.trim();
+          if (!cleanContactName) {
+            dialogStateRef.current = 'awaiting_family_name';
+            const askAgain = t('blankContactPrompt', { lang });
+            setDialogPromptText(askAgain);
+            await speakCalmly(askAgain, lang);
+            return;
+          }
           const nextContacts = saveContact({
             id: `contact_${Date.now()}`,
-            name: name || 'Rohan',
+            name: cleanContactName,
+            relation: relation || 'Other',
             phone,
           });
           setContacts(nextContacts);
           const code = settingsRef.current.pairingCode || generateSixDigitPairingCode();
           updateSettings({
-            familyContactName: name || 'Rohan',
+            familyContactName: cleanContactName,
+            familyContactRelation: relation || 'Other',
             familyContactPhone: phone,
             familyAlertsOptIn: true,
             pairingCode: code,
@@ -1964,13 +2215,25 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
           dialogStateRef.current = 'idle';
           playCommandChime();
 
-          if (settingsRef.current.workerUrl.trim()) {
-            void registerPairingCodeOnWorker(settingsRef.current.workerUrl, code, 'Papa');
+          const finishPairingAnnouncement = async () => {
+            if (settingsRef.current.workerUrl.trim()) {
+              void registerPairingCodeOnWorker(
+                settingsRef.current.workerUrl,
+                code,
+                getStoredDisplayName(profileRef.current, lang)
+              );
+            }
+            const spaced = code.split('').join(' ');
+            const spokenCode = prompts.pairingCodeSpoken(spaced);
+            setDialogPromptText(spokenCode);
+            await speakCalmly(spokenCode, lang);
+          };
+
+          if (!hasExplicitDisplayName(profileRef.current)) {
+            await askAddressAsIfNeeded(finishPairingAnnouncement);
+            return;
           }
-          const spaced = code.split('').join(' ');
-          const spokenCode = prompts.pairingCodeSpoken(spaced);
-          setDialogPromptText(spokenCode);
-          await speakCalmly(spokenCode, lang);
+          await finishPairingAnnouncement();
           await askLanguageOnceIfNeeded();
           return;
         }
@@ -2016,7 +2279,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
           dialogStateRef.current = 'idle';
           pendingFuzzyIntentRef.current = null;
           setDialogPromptText('');
-          await executeIntent(pending.intent, pending.label);
+          await executeIntent(pending.intent, pending.label, pending.match);
           return;
         }
         if (cmdMatch?.intent === 'confirm_no') {
@@ -2066,7 +2329,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       if (match.needsConfirmation) {
         if (isSimple) {
           dialogStateRef.current = 'awaiting_fuzzy_confirm';
-          pendingFuzzyIntentRef.current = { intent: match.intent, label: match.label };
+          pendingFuzzyIntentRef.current = { intent: match.intent, label: match.label, match };
           const q = prompts.fuzzyConfirm(match.label);
           setDialogPromptText(q);
           await speakCalmly(q, lang);
@@ -2076,9 +2339,10 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      await executeIntent(match.intent, match.label);
+      await executeIntent(match.intent, match.label, match);
     },
     [
+      askAddressAsIfNeeded,
       askLanguageOnceIfNeeded,
       clearSilenceTimer,
       contacts,
@@ -2086,6 +2350,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       executeIntent,
       markFalseAlarm,
       triggerReportFlow,
+      updateProfile,
       updateSettings,
     ]
   );
@@ -2230,6 +2495,9 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       event.error === 'audio-capture' ||
       event.error === 'busy'
     ) {
+      if (Platform.OS === 'web') {
+        setWebVoiceFallbackOpen(true);
+      }
       if (
         liveSessionRef.current?.mode === 'real' &&
         (event.error === 'audio-capture' || event.error === 'busy') &&
@@ -2294,7 +2562,8 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
         .join(' ');
       if (!recentText.trim()) return;
 
-      if (!isOnlineRef.current || !settingsRef.current.workerUrl.trim()) {
+      const hasRemoteAiEndpoint = Boolean(settingsRef.current.workerUrl.trim()) || Platform.OS === 'web';
+      if (!isOnlineRef.current || !hasRemoteAiEndpoint) {
         if (!isOnlineRef.current && !weakInternetSpokenRef.current) {
           weakInternetSpokenRef.current = true;
           if (settingsRef.current.uiMode === 'simple') {
@@ -2305,7 +2574,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      const llm = await analyzeWithWorker({
+      const detailed = await analyzeWithWorkerWithStatus({
         workerUrl: settingsRef.current.workerUrl,
         transcript: recentText,
         source: 'call',
@@ -2314,8 +2583,11 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
           liveSessionRef.current?.mode === 'real' && audioRouteRef.current !== 'speaker'
         ),
       });
-      if (llm) {
-        llmResultRef.current = llm;
+      if (detailed.keyNotSet) {
+        setAiKeyNotSetBanner(true);
+      } else if (detailed.result) {
+        setAiKeyNotSetBanner(false);
+        llmResultRef.current = detailed.result;
         await recalculateAndWarn(entriesRef.current);
       }
     }, 10_000);
@@ -2433,13 +2705,27 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     };
   }, [finalizeCallSession, processAccessibilityWavChunk, recalculateAndWarn]);
 
-  // Network watcher: flush queued family alerts automatically when internet returns.
+  // Network watcher & Web config check: flush queued family alerts when internet returns.
   useEffect(() => {
-    const unsub = NetInfo.addEventListener((state) => {
-      const online = Boolean(state.isConnected && state.isInternetReachable !== false);
+    void isInternetOnline().then(setIsOnline);
+    if (Platform.OS === 'web') {
+      void fetchWebServerConfig().then((cfg) => {
+        if (cfg) {
+          setSttConfigured(cfg.sttConfigured);
+          setVapidPublicKey(cfg.vapidPublicKey);
+          if (!cfg.aiConfigured && !settingsRef.current.workerUrl.trim()) {
+            setAiKeyNotSetBanner(true);
+          }
+        }
+      });
+    }
+    const unsub = subscribeToNetworkChange((online) => {
       setIsOnline(online);
       if (online && settingsRef.current.workerUrl.trim()) {
-        void flushPendingFamilyAlerts(settingsRef.current.workerUrl).then((sent) => {
+        void flushPendingFamilyAlerts(
+          settingsRef.current.workerUrl,
+          getStoredDisplayName(profileRef.current, settingsRef.current.language)
+        ).then((sent) => {
           if (sent > 0) {
             setPendingAlertCount(loadPendingFamilyAlerts().length);
           }
@@ -2580,7 +2866,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     const unsubFcm = subscribeToIncomingFcmAlerts((alert) => {
       setFamilyAlerts((prev) => [alert, ...prev]);
       if (settingsRef.current.uiMode === 'simple' || settingsRef.current.vibrationEnabled) {
-        Vibration.vibrate([0, 400, 150, 400]);
+        vibratePattern([0, 400, 150, 400]);
       }
       if (settingsRef.current.uiMode === 'simple' || settingsRef.current.voiceWarningsEnabled) {
         void speakCalmly(alert.message, settingsRef.current.language);
@@ -2629,33 +2915,136 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   const simulateTestFamilyAlert = useCallback(() => {
     const s = settingsRef.current;
     const lang = s.language;
+    const displayName = getStoredDisplayName(profileRef.current, lang);
     const item: FamilyAlertItem = {
       id: `demo_alert_${Date.now()}`,
       pairingCode: s.pairedFamilyCode || s.pairingCode,
       riskScore: 85,
       scamType: 'fake_bank_kyc',
       timestamp: Date.now(),
-      message: getPrompts(lang).familyAlertMessage(85),
+      message: t('familyAlertMessage', { lang, name: displayName, risk: 85 }),
       deliveredVia: 'local_demo',
     };
     setFamilyAlerts((prev) => [item, ...prev]);
     if (s.uiMode === 'simple' || s.vibrationEnabled) {
-      Vibration.vibrate([0, 300, 150, 300]);
+      vibratePattern([0, 300, 150, 300]);
     }
     if (s.uiMode === 'simple' || s.voiceWarningsEnabled) {
       void speakCalmly(item.message, lang);
     }
   }, []);
 
+  const submitTypedVoiceCommand = useCallback(async (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    setLastHeardCommand(clean);
+    if (handleUserVoiceUtteranceRef.current) {
+      await handleUserVoiceUtteranceRef.current(clean, 0.95);
+    }
+  }, []);
+
+  const triggerAiKeyNotSetBanner = useCallback(() => {
+    setAiKeyNotSetBanner(true);
+  }, []);
+
+  const finalizeExternalSession = useCallback(
+    async (params: {
+      entries: TranscriptEntry[];
+      riskScore: number;
+      scamType: ScamType;
+      reasons: string[];
+      startedAt: number;
+      callerLabel: string;
+      callerNumber?: string;
+      triggerFamilyAlert: boolean;
+    }) => {
+      const endedAt = Date.now();
+      const expiresAt = buildExpiryTimestamp(endedAt);
+      const sessionId = `ext_${endedAt}_${Math.random().toString(36).slice(2, 6)}`;
+      const s = settingsRef.current;
+
+      saveCallTranscript24h({
+        callId: sessionId,
+        createdAt: endedAt,
+        expiresAt,
+        entries: params.entries,
+      });
+
+      let alertSent = false;
+      if (params.triggerFamilyAlert || params.riskScore >= 70) {
+        alertSent = true;
+        const displayName = getStoredDisplayName(profileRef.current, s.language);
+        const alertMsg = t('familyAlertMessage', {
+          lang: s.language,
+          name: displayName,
+          risk: params.riskScore,
+        });
+        if (Platform.OS === 'web') {
+          await sendWebFamilyAlert({
+            code: s.pairingCode,
+            riskScore: params.riskScore,
+            scamType: params.scamType,
+            timestamp: endedAt,
+            displayName,
+            message: alertMsg,
+          });
+        }
+        const localItem: FamilyAlertItem = {
+          id: `ext_alert_${endedAt}`,
+          pairingCode: s.pairingCode,
+          riskScore: params.riskScore,
+          scamType: params.scamType,
+          timestamp: endedAt,
+          message: alertMsg,
+          deliveredVia: Platform.OS === 'web' ? 'web_push' : 'local_demo',
+        };
+        const nextAlerts = [localItem, ...loadFamilyAlerts()].slice(0, 30);
+        setFamilyAlerts(nextAlerts);
+      }
+
+      const summary: CallSummary = {
+        id: sessionId,
+        startedAt: params.startedAt,
+        endedAt,
+        callerLabel: params.callerLabel,
+        callerNumber: params.callerNumber || 'Browser',
+        mode: 'real',
+        riskScore: params.riskScore,
+        scamType: params.scamType,
+        reasons: params.reasons,
+        languageDetected: s.language === 'hi' ? 'hi-IN' : 'en-IN',
+        transcriptSnippetCount: params.entries.length,
+        transcriptExpiresAt: expiresAt,
+        transcriptDeleted: false,
+        reportedTo1930: false,
+        familyAlertSent: alertSent,
+      };
+
+      const nextSummaries = saveCallSummary(summary);
+      setSummaries(nextSummaries);
+      setActiveSummary(summary);
+      navigate('after_call');
+    },
+    [navigate]
+  );
+
   const sendFallbackWhatsApp = useCallback(async () => {
     const lang = settingsRef.current.language;
-    const msg = getPrompts(lang).familyAlertMessage(riskScoreRef.current || 85);
+    const msg = t('familyAlertMessage', {
+      lang,
+      name: getStoredDisplayName(profileRef.current, lang),
+      risk: riskScoreRef.current || 85,
+    });
     await openWhatsAppFamilyFallback(settingsRef.current.familyContactPhone, msg);
   }, []);
 
   const sendFallbackSms = useCallback(async () => {
     const lang = settingsRef.current.language;
-    const msg = getPrompts(lang).familyAlertMessage(riskScoreRef.current || 85);
+    const msg = t('familyAlertMessage', {
+      lang,
+      name: getStoredDisplayName(profileRef.current, lang),
+      risk: riskScoreRef.current || 85,
+    });
     await openSmsFamilyFallback(settingsRef.current.familyContactPhone, msg);
   }, []);
 
@@ -2669,6 +3058,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const isOneSidedMode = Boolean(liveSession?.mode === 'real' && audioRoute !== 'speaker');
+  const activeDemoProfile = liveSession?.mode === 'simulate' ? DEMO_PROFILE : null;
 
   const value = useMemo<PauseContextValue>(
     () => ({
@@ -2678,6 +3068,11 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       goBack,
       settings,
       updateSettings,
+      profile,
+      updateProfile,
+      getDisplayName,
+      activeDemoProfile,
+      saveFamilyContact,
       selectInitialUiMode,
       switchUiMode,
       lockSimpleModeWithPin,
@@ -2709,6 +3104,15 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       micBlockedDuringCall,
       lowConfidenceWarning,
       sttFallbackBanner,
+      aiKeyNotSetBanner,
+      triggerAiKeyNotSetBanner,
+      sttConfigured,
+      vapidPublicKey,
+      webSpeechAvailable,
+      webVoiceFallbackOpen,
+      setWebVoiceFallbackOpen,
+      submitTypedVoiceCommand,
+      finalizeExternalSession,
       activeSttEngine,
       audioRoute,
       isOneSidedMode,
@@ -2762,6 +3166,11 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       goBack,
       settings,
       updateSettings,
+      profile,
+      updateProfile,
+      getDisplayName,
+      activeDemoProfile,
+      saveFamilyContact,
       selectInitialUiMode,
       switchUiMode,
       lockSimpleModeWithPin,
@@ -2793,6 +3202,15 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       micBlockedDuringCall,
       lowConfidenceWarning,
       sttFallbackBanner,
+      aiKeyNotSetBanner,
+      triggerAiKeyNotSetBanner,
+      sttConfigured,
+      vapidPublicKey,
+      webSpeechAvailable,
+      webVoiceFallbackOpen,
+      setWebVoiceFallbackOpen,
+      submitTypedVoiceCommand,
+      finalizeExternalSession,
       activeSttEngine,
       audioRoute,
       isOneSidedMode,

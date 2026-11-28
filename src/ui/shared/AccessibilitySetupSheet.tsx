@@ -305,6 +305,9 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     paddingTop: 22,
     maxHeight: '88%',
+    maxWidth: 430,
+    width: '100%',
+    alignSelf: 'center',
   },
   headerRow: {
     flexDirection: 'row',

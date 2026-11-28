@@ -48,7 +48,7 @@ type AnalyzeResponse = {
 
 type PairingRecord = {
   code: string;
-  elderName?: string;
+  displayName?: string;
   familyToken?: string;
   createdAt: number;
   updatedAt: number;
@@ -59,6 +59,7 @@ type AlertPayload = {
   riskScore?: number;
   scamType?: ScamType;
   timestamp?: number;
+  displayName?: string;
   message?: string;
 };
 
@@ -178,7 +179,14 @@ async function getFcmAccessToken(env: Env, sa: ServiceAccount): Promise<string> 
 async function sendFcmPush(
   env: Env,
   token: string,
-  alert: { code: string; riskScore: number; scamType: ScamType; timestamp: number; message: string }
+  alert: {
+    code: string;
+    riskScore: number;
+    scamType: ScamType;
+    timestamp: number;
+    displayName: string;
+    message: string;
+  }
 ): Promise<{ sent: boolean; detail?: string }> {
   if (!env.FIREBASE_SERVICE_ACCOUNT_JSON) {
     return { sent: false, detail: 'FIREBASE_SERVICE_ACCOUNT_JSON secret not configured' };
@@ -208,6 +216,7 @@ async function sendFcmPush(
             riskScore: String(alert.riskScore),
             scamType: alert.scamType,
             timestamp: String(alert.timestamp),
+            displayName: alert.displayName,
             message: alert.message,
           },
         },
@@ -461,7 +470,10 @@ async function handlePairCreate(request: Request, env: Env): Promise<Response> {
   if (!env.PAUSE_KV) {
     return jsonResponse({ error: 'PAUSE_KV binding not configured' }, 503);
   }
-  const body = (await request.json().catch(() => ({}))) as { code?: string; elderName?: string };
+  const body = (await request.json().catch(() => ({}))) as {
+    code?: string;
+    displayName?: string;
+  };
   const code = String(body.code ?? '').trim();
   if (!/^\d{6}$/.test(code)) {
     return jsonResponse({ error: 'Pairing code must be 6 digits' }, 400);
@@ -472,7 +484,7 @@ async function handlePairCreate(request: Request, env: Env): Promise<Response> {
 
   const record: PairingRecord = {
     code,
-    elderName: body.elderName?.trim() || existing?.elderName || 'Papa',
+    displayName: body.displayName?.trim() || existing?.displayName || '',
     familyToken: existing?.familyToken,
     createdAt: existing?.createdAt ?? Date.now(),
     updatedAt: Date.now(),
@@ -503,7 +515,7 @@ async function handlePairJoin(request: Request, env: Env): Promise<Response> {
 
   const record: PairingRecord = {
     code,
-    elderName: existing?.elderName || 'Papa',
+    displayName: existing?.displayName || '',
     familyToken: body.fcmToken?.trim() || existing?.familyToken,
     createdAt: existing?.createdAt ?? Date.now(),
     updatedAt: Date.now(),
@@ -521,20 +533,25 @@ async function handleAlertSend(request: Request, env: Env): Promise<Response> {
     return jsonResponse({ error: 'PAUSE_KV binding not configured' }, 503);
   }
 
-  // Privacy: strictly accept only riskScore, scamType, timestamp, code, and short alert message — never transcript.
+  // Privacy: strictly accept only riskScore, scamType, timestamp, code, displayName, and short alert message — never transcript.
   const body = (await request.json().catch(() => ({}))) as AlertPayload;
   const code = String(body.code ?? '').trim();
   if (!/^\d{6}$/.test(code)) {
     return jsonResponse({ error: 'Valid 6-digit pairing code required' }, 400);
   }
 
+  const pairRaw = await env.PAUSE_KV.get(`pair:${code}`);
+  const pair = pairRaw ? (JSON.parse(pairRaw) as PairingRecord) : null;
+
   const riskScore = clampRisk(body.riskScore);
   const scamType = normalizeScamType(body.scamType);
   const timestamp = typeof body.timestamp === 'number' ? body.timestamp : Date.now();
+  const displayName =
+    body.displayName?.trim() || pair?.displayName?.trim() || 'aapke parivaar ke sadasya';
   const message =
     typeof body.message === 'string' && body.message.trim().length > 0
       ? body.message.trim().slice(0, 220)
-      : `Papa ek sandigdh call par the. Risk ${riskScore}. Unhe call kariye.`;
+      : `${displayName} ke phone par ek sandigdh call aayi. Risk ${riskScore}. Turant unhe call kijiye.`;
 
   const alertEntry = {
     id: `${timestamp}_${Math.random().toString(36).slice(2, 8)}`,
@@ -542,6 +559,7 @@ async function handleAlertSend(request: Request, env: Env): Promise<Response> {
     riskScore,
     scamType,
     timestamp,
+    displayName,
     message,
   };
 
@@ -554,9 +572,6 @@ async function handleAlertSend(request: Request, env: Env): Promise<Response> {
     expirationTtl: 60 * 60 * 24 * 7,
   });
 
-  const pairRaw = await env.PAUSE_KV.get(`pair:${code}`);
-  const pair = pairRaw ? (JSON.parse(pairRaw) as PairingRecord) : null;
-
   let fcmResult: { sent: boolean; detail?: string } = {
     sent: false,
     detail: 'Family device has not linked an FCM token yet; stored in KV feed.',
@@ -568,6 +583,7 @@ async function handleAlertSend(request: Request, env: Env): Promise<Response> {
       riskScore,
       scamType,
       timestamp,
+      displayName,
       message,
     });
   }

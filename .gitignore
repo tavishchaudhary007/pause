@@ -9,14 +9,22 @@ dist/
 web-build/
 expo-env.d.ts
 
-# Native
+# Native & Keystores
 .kotlin/
 *.orig.*
 *.jks
+*.keystore
 *.p8
 *.p12
 *.key
 *.mobileprovision
+
+# Firebase & Service Account Secrets
+google-services.json
+GoogleService-Info.plist
+*firebase-adminsdk*.json
+*service-account*.json
+serviceAccount*.json
 
 # Metro
 .metro-health-check*
@@ -30,8 +38,10 @@ yarn-error.*
 .DS_Store
 *.pem
 
-# local env files
+# local env files & runtime stores
+.env
 .env*.local
+pause-family-store.json
 
 # typescript
 *.tsbuildinfo

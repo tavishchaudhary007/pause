@@ -1,10 +1,14 @@
 import React, { useState } from 'react';
-import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Phone } from 'lucide-react-native';
+import { IdentitySetupCard } from '../../components/IdentitySetupCard';
 import { FadeRiseView } from '../../components/Motion';
 import { usePause } from '../../hooks/usePause';
-import { SCAM_TYPE_LABELS } from '../../i18n/strings';
+import { SCAM_TYPE_LABELS, t } from '../../i18n/strings';
+import { hasExplicitDisplayName } from '../../storage/profileModel';
+import { openWhatsAppFamilyFallback } from '../../services/familyAlerts';
 import { triggerLightHaptic } from '../../services/haptics';
+import { navigateWebPath } from '../../services/webRoute';
 import { getRiskVisual, usePauseTheme } from '../../theme/pauseTheme';
 import { useSystemInsets } from '../../theme/useSystemInsets';
 
@@ -12,6 +16,8 @@ export function FamilyModeScreen() {
   const {
     settings,
     updateSettings,
+    profile,
+    getDisplayName,
     familyAlerts,
     firebaseReady,
     linkFamilyPairingCode,
@@ -24,15 +30,16 @@ export function FamilyModeScreen() {
   const { colors, spacing, radius, font } = usePauseTheme();
   const insets = useSystemInsets();
   const isHi = settings.language === 'hi';
+  const displayName = getDisplayName(settings.language);
   const [codeInput, setCodeInput] = useState(settings.pairedFamilyCode || '');
-  const [papaPhone, setPapaPhone] = useState(settings.familyContactPhone || '');
+  const [protectedPhone, setProtectedPhone] = useState(settings.familyContactPhone || '');
   const [status, setStatus] = useState('');
 
   const handleCallContact = async () => {
     triggerLightHaptic();
-    const target = (papaPhone || settings.familyContactPhone).replace(/[^\d+]/g, '');
+    const target = (protectedPhone || settings.familyContactPhone).replace(/[^\d+]/g, '');
     if (!target) {
-      setStatus(isHi ? 'कृपया फ़ोन नंबर दर्ज करें।' : 'Please enter a phone number below.');
+      setStatus(t('enterMemberPhone', { lang: settings.language, name: displayName }));
       return;
     }
     await Linking.openURL(`tel:${target}`);
@@ -80,12 +87,12 @@ export function FamilyModeScreen() {
         >
           <Phone size={18} strokeWidth={1.5} color={colors.onInk} />
           <Text style={[styles.primaryPillText, { color: colors.onInk }, font('semibold', settings.language)]}>
-            {isHi
-              ? `${settings.familyContactName || 'परिवार'} को कॉल करें`
-              : `Call ${settings.familyContactName || 'family contact'}`}
+            {t('callMemberButton', { lang: settings.language, name: displayName })}
           </Text>
         </Pressable>
       </FadeRiseView>
+
+      {!hasExplicitDisplayName(profile) && <IdentitySetupCard compact />}
 
       {/* Pairing Code */}
       <View
@@ -134,9 +141,9 @@ export function FamilyModeScreen() {
             { backgroundColor: colors.bg, color: colors.ink, borderColor: colors.hairline, borderRadius: radius.input },
             font('digits', 'en'),
           ]}
-          value={papaPhone}
+          value={protectedPhone}
           onChangeText={(val) => {
-            setPapaPhone(val);
+            setProtectedPhone(val);
             updateSettings({ familyContactPhone: val });
           }}
           keyboardType="phone-pad"
@@ -236,6 +243,17 @@ export function FamilyModeScreen() {
                 <Text style={[styles.alertBody, { color: colors.muted }, font('body', settings.language, item.message)]}>
                   {item.message}
                 </Text>
+                <Pressable
+                  style={[styles.outlineBtnSm, { borderColor: colors.hairline, borderRadius: radius.pill, marginTop: 6 }]}
+                  onPress={() => {
+                    triggerLightHaptic();
+                    void openWhatsAppFamilyFallback(settings.familyContactPhone, item.message);
+                  }}
+                >
+                  <Text style={[styles.btnText, { color: colors.ink }, font('medium', 'en')]}>
+                    Send on WhatsApp
+                  </Text>
+                </Pressable>
               </View>
             );
           })
@@ -254,7 +272,7 @@ export function FamilyModeScreen() {
           }}
         >
           <Text style={[styles.btnText, { color: colors.ink }, font('medium', settings.language)]}>
-            WhatsApp alert
+            Send on WhatsApp
           </Text>
         </Pressable>
         <Pressable
@@ -272,6 +290,20 @@ export function FamilyModeScreen() {
           </Text>
         </Pressable>
       </View>
+
+      {Platform.OS === 'web' && (
+        <Pressable
+          style={[styles.outlineBtnSm, { backgroundColor: colors.surface, borderColor: colors.hairline, borderRadius: radius.pill }]}
+          onPress={() => {
+            triggerLightHaptic();
+            navigateWebPath(`/family?code=${settings.pairingCode}`);
+          }}
+        >
+          <Text style={[styles.btnText, { color: colors.ink }, font('medium', 'en')]}>
+            Open /family Web Push view
+          </Text>
+        </Pressable>
+      )}
     </ScrollView>
   );
 }

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { ClipboardPaste, X } from 'lucide-react-native';
+import { AiOfflineBanner } from '../../components/AiOfflineBanner';
 import { FadeRiseView, RiskMeterBar } from '../../components/Motion';
 import { usePause } from '../../hooks/usePause';
 import { SCAM_TYPE_LABELS } from '../../i18n/strings';
@@ -49,6 +50,8 @@ export function SmsCheckScreen() {
           </Text>
         </View>
       </FadeRiseView>
+
+      <AiOfflineBanner />
 
       <FadeRiseView delayMs={50}>
         <View style={styles.inputGroup}>

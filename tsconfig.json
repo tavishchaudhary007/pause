@@ -3,5 +3,5 @@
   "compilerOptions": {
     "strict": true
   },
-  "exclude": ["node_modules", "cloudflare-worker", "tests", ".test-dist"]
+  "exclude": ["node_modules", "worker", "cloudflare-worker", "server", "dist", "tests", ".test-dist"]
 }

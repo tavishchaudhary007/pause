@@ -6,7 +6,7 @@ compatibility_date = "2025-05-01"
 # Then replace the id below before running `npx wrangler deploy`.
 [[kv_namespaces]]
 binding = "PAUSE_KV"
-id = "76b5fd7d5a084bee99d079051171629c"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
 
 [vars]
 GEMINI_MODEL = "gemini-3.5-flash-lite"

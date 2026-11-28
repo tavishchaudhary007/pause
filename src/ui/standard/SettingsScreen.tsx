@@ -2,11 +2,16 @@ import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ChevronRight, Lock, UserPlus } from 'lucide-react-native';
 import { CalmSwitch } from '../../components/CalmSwitch';
+import { IdentitySetupCard } from '../../components/IdentitySetupCard';
 import { FadeRiseView } from '../../components/Motion';
+import { CONTACT_RELATIONS, formatRelationLabel } from '../../constants/profileOptions';
 import { usePause } from '../../hooks/usePause';
+import { NEUTRAL_LABELS, t } from '../../i18n/strings';
 import { registerPairingCodeOnWorker } from '../../services/cloudApi';
 import { triggerLightHaptic } from '../../services/haptics';
+import { hasExplicitDisplayName } from '../../storage/profileModel';
 import { usePauseTheme } from '../../theme/pauseTheme';
+import type { ContactRelation } from '../../types/pause';
 import { PinLockModal } from '../shared/PinLockModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { OverlayExplainModal } from './components/OverlayExplainModal';
@@ -14,6 +19,7 @@ import { OverlayExplainModal } from './components/OverlayExplainModal';
 export function SettingsScreen() {
   const {
     settings,
+    profile,
     updateSettings,
     switchUiMode,
     lockSimpleModeWithPin,
@@ -32,12 +38,17 @@ export function SettingsScreen() {
     requestCallScreeningPermission,
     navigate,
     firebaseReady,
+    getDisplayName,
+    saveFamilyContact,
   } = usePause();
 
   const { colors, spacing, radius, font } = usePauseTheme();
   const isHi = settings.language === 'hi';
 
   const [contactName, setContactName] = useState(settings.familyContactName);
+  const [contactRelation, setContactRelation] = useState<ContactRelation>(
+    settings.familyContactRelation ?? contacts[0]?.relation ?? 'Other'
+  );
   const [contactPhone, setContactPhone] = useState(settings.familyContactPhone);
   const [safeLabel, setSafeLabel] = useState('');
   const [safePhone, setSafePhone] = useState('');
@@ -53,6 +64,7 @@ export function SettingsScreen() {
     const picked = await pickContactForFamily();
     if (picked) {
       setContactName(picked.name);
+      setContactRelation(picked.relation ?? 'Other');
       setContactPhone(picked.phone);
       setStatusBanner(isHi ? `संपर्क चुना गया: ${picked.name}` : `Selected contact: ${picked.name}`);
     } else {
@@ -78,15 +90,43 @@ export function SettingsScreen() {
 
   const handleSaveEngineSettings = () => {
     triggerLightHaptic();
+    const trimmedName = contactName.trim();
+    const trimmedPhone = contactPhone.trim();
+
     updateSettings({
       workerUrl: workerDraft.trim(),
       workerUrlCustomized: true,
-      familyContactName: contactName.trim() || 'Rohan',
-      familyContactPhone: contactPhone.trim(),
+      familyContactRelation: contactRelation,
+      ...(!trimmedName && !trimmedPhone
+        ? { familyContactName: '', familyContactPhone: '' }
+        : {}),
     });
-    if (workerDraft.trim()) {
-      void registerPairingCodeOnWorker(workerDraft.trim(), settings.pairingCode, 'Papa');
+
+    if (trimmedPhone && !trimmedName) {
+      setStatusBanner(t('blankContactPrompt', { lang: settings.language }));
+      return;
     }
+
+    if (trimmedName) {
+      saveFamilyContact({
+        name: trimmedName,
+        relation: contactRelation,
+        phone: trimmedPhone,
+      });
+    }
+
+    if (workerDraft.trim()) {
+      if (!hasExplicitDisplayName(profile)) {
+        setStatusBanner(t('askAddressAs', { lang: settings.language }));
+        return;
+      }
+      void registerPairingCodeOnWorker(
+        workerDraft.trim(),
+        settings.pairingCode,
+        getDisplayName(settings.language)
+      );
+    }
+
     setStatusBanner(isHi ? 'सेटिंग्स सहेजी गईं।' : 'Settings saved.');
   };
 
@@ -418,6 +458,8 @@ export function SettingsScreen() {
       </View>
 
       {/* Family Alerts */}
+      <IdentitySetupCard />
+
       <View
         style={[
           styles.card,
@@ -462,6 +504,7 @@ export function SettingsScreen() {
           <View style={styles.chipWrap}>
             {contacts.slice(0, 4).map((c) => {
               const selected = settings.familyContactPhone === c.phone;
+              const relLabel = formatRelationLabel(c.relation ?? 'Other', settings.language);
               return (
                 <Pressable
                   key={c.id}
@@ -476,9 +519,11 @@ export function SettingsScreen() {
                   onPress={() => {
                     triggerLightHaptic();
                     setContactName(c.name);
+                    setContactRelation(c.relation ?? 'Other');
                     setContactPhone(c.phone);
                     updateSettings({
                       familyContactName: c.name,
+                      familyContactRelation: c.relation ?? 'Other',
                       familyContactPhone: c.phone,
                       familyAlertsOptIn: true,
                     });
@@ -491,13 +536,47 @@ export function SettingsScreen() {
                       font('body', settings.language, c.name),
                     ]}
                   >
-                    {c.name} · {c.phone}
+                    {c.name} ({relLabel}) · {c.phone}
                   </Text>
                 </Pressable>
               );
             })}
           </View>
         )}
+
+        <View style={styles.chipWrap}>
+          {CONTACT_RELATIONS.map((rel) => {
+            const active = contactRelation === rel.value;
+            return (
+              <Pressable
+                key={rel.value}
+                accessibilityRole="button"
+                style={[
+                  styles.contactChip,
+                  {
+                    backgroundColor: active ? colors.ink : colors.bg,
+                    borderColor: active ? colors.ink : colors.hairline,
+                    borderRadius: radius.pill,
+                  },
+                ]}
+                onPress={() => {
+                  triggerLightHaptic();
+                  setContactRelation(rel.value);
+                }}
+              >
+                <Text
+                  style={[
+                    styles.contactChipText,
+                    { color: active ? colors.onInk : colors.ink },
+                    font('body', settings.language),
+                  ]}
+                >
+                  {isHi ? rel.hi : rel.en}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
 
         <TextInput
           style={[
@@ -507,7 +586,7 @@ export function SettingsScreen() {
           ]}
           value={contactName}
           onChangeText={setContactName}
-          placeholder={isHi ? 'संपर्क का नाम' : 'Contact name'}
+          placeholder={isHi ? 'परिवार के संपर्क का नाम' : 'Family contact name'}
           placeholderTextColor={colors.muted}
         />
         <TextInput
@@ -519,7 +598,7 @@ export function SettingsScreen() {
           value={contactPhone}
           onChangeText={setContactPhone}
           keyboardType="phone-pad"
-          placeholder={isHi ? 'फ़ोन नंबर' : 'Phone number'}
+          placeholder={isHi ? 'परिवार का फ़ोन नंबर' : 'Family phone number'}
           placeholderTextColor={colors.muted}
         />
 
@@ -554,8 +633,8 @@ export function SettingsScreen() {
         </Text>
         <Text style={[styles.helperText, { color: colors.muted }, font('body', settings.language)]}>
           {isHi
-            ? 'इन विश्वसनीय नंबरों के लिए झूठी चेतावनियां कम रखी जाती हैं।'
-            : 'Trusted callers saved from calls or added manually.'}
+            ? 'इन सेव किए गए नंबरों के लिए झूठी चेतावनियां कम रखी जाती हैं।'
+            : 'Safe callers saved from calls or added manually.'}
         </Text>
 
         <View style={styles.row}>
@@ -590,7 +669,7 @@ export function SettingsScreen() {
           onPress={() => {
             triggerLightHaptic();
             if (!safePhone.trim()) return;
-            addSafeNumber(safeLabel || 'Trusted Contact', safePhone);
+            addSafeNumber(safeLabel || NEUTRAL_LABELS.familyContact[settings.language], safePhone);
             setSafeLabel('');
             setSafePhone('');
           }}

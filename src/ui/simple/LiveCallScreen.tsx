@@ -1,5 +1,6 @@
 import React from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AiOfflineBanner } from '../../components/AiOfflineBanner';
 import { FlaggedTranscriptText } from '../../components/FlaggedTranscriptText';
 import {
   AnimatedDangerSurface,
@@ -9,6 +10,7 @@ import {
   RiskMeterBar,
 } from '../../components/Motion';
 import { RedHangupArrow } from '../../components/RedHangupArrow';
+import { WebVoiceFallbackBar } from '../../components/WebVoiceFallbackBar';
 import { usePause } from '../../hooks/usePause';
 import { SCAM_TYPE_LABELS } from '../../i18n/strings';
 import { triggerLightHaptic } from '../../services/haptics';
@@ -167,6 +169,8 @@ export function LiveCallScreen() {
           )}
         </View>
 
+        <AiOfflineBanner />
+
         {sttFallbackBanner ? (
           <View style={[styles.noticeRow, { borderColor: colors.ink, borderLeftColor: colors.careful }]}>
             <Text style={[styles.noticeText, { color: colors.ink }, font('body', settings.language)]}>
@@ -175,7 +179,7 @@ export function LiveCallScreen() {
           </View>
         ) : null}
 
-        {liveSession?.mode === 'real' && !accessibilityEnabled && (
+        {Platform.OS === 'android' && liveSession?.mode === 'real' && !accessibilityEnabled && (
           <Pressable
             accessibilityRole="button"
             onPress={() => {
@@ -284,6 +288,8 @@ export function LiveCallScreen() {
             </Text>
           </Pressable>
         </View>
+
+        <WebVoiceFallbackBar compact />
 
         {reasons.length > 0 && (
           <View style={[styles.sectionHairline, { borderTopColor: colors.hairline }]}>

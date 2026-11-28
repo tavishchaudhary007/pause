@@ -1,5 +1,24 @@
 import type { AppLanguage, ScamType } from '../types/pause';
 
+export const NEUTRAL_LABELS = {
+  familyMember: {
+    hi: 'aapke parivaar ke sadasya',
+    en: 'your family member',
+  },
+  familyContact: {
+    hi: 'Parivaar ka sadasya',
+    en: 'Family contact',
+  },
+  trustedCaller: {
+    hi: 'सेव किया गया नंबर',
+    en: 'Saved caller',
+  },
+  trustedContact: {
+    hi: 'परिवार का संपर्क',
+    en: 'Family contact',
+  },
+} as const;
+
 export const SCAM_TYPE_LABELS: Record<ScamType, { hi: string; en: string }> = {
   fake_bank_kyc: { hi: 'नकली बैंक KYC धोखाधड़ी', en: 'Fake Bank KYC Scam' },
   electricity_cutoff: { hi: 'बिजली कनेक्शन कटने का डर', en: 'Electricity Cutoff Scam' },
@@ -44,26 +63,144 @@ export const SCAM_HOW_IT_WORKS: Record<ScamType, { en: string; hi: string }> = {
 export const MODE_SELECTION_SPEECH_HI =
   'Pause mein aapka swagat hai. Aap kaunsa mode chunte hain? Pehla card hai Simple: bade akshar, Pause bolkar madad karta hai. Doosra card hai Standard: normal app, screen par alert. Apna card dabaiye.';
 
+export const ALERT_TEMPLATES = {
+  familyAlertMessage: {
+    hi: '{name} ke phone par ek sandigdh call aayi. Risk {risk}. Turant unhe call kijiye.',
+    en: '{name} just had a suspicious call. Risk {risk}. Please call them now.',
+  },
+  oneSidedAlert: {
+    hi: '{name} ek call par OTP ya PIN bol rahe ho sakte hain. Turant call kijiye.',
+    en: '{name} may be sharing an OTP or PIN on a call. Call them now.',
+  },
+  yellowBody: {
+    hi: 'सावधान: यह कॉलर धोखेबाज़ हो सकता है। कोई OTP या PIN साझा न करें।',
+    en: "Careful: this caller may be a scammer. Don't share OTP or PIN.",
+  },
+  redBody: {
+    hi: 'संभावित धोखाधड़ी: {scamType}। बैंक और पुलिस कभी कॉल पर OTP या पैसे नहीं मांगते। कॉल काट दें।',
+    en: 'Likely scam: {scamType}. Banks and police never ask for OTP or money on calls. Hang up.',
+  },
+  confirmContact: {
+    hi: '{name}, {masked}. Sahi hai?',
+    en: '{name}, {masked}. Is that right?',
+  },
+  pairingCodeSpoken: {
+    hi: 'Family phone jodne ke liye 6 ankon ka code hai: {digits}.',
+    en: 'To link your family phone, the 6 digit code is: {digits}.',
+  },
+  reportConfirm: {
+    hi: '1930 par report karu? Number {masked}.',
+    en: 'Report to 1930? Number {masked}.',
+  },
+  fuzzyConfirm: {
+    hi: "Aapne kaha '{label}'? Haan ya na.",
+    en: "Did you say '{label}'? Yes or no.",
+  },
+  smsSafe: {
+    hi: 'Ye SMS surakshit lag raha hai. Risk score {risk}. Phir bhi anjaan link par click na karein.',
+    en: 'This SMS looks safe. Risk score {risk}. Still, do not tap unknown links.',
+  },
+  smsRisky: {
+    hi: 'Savdhaan! Ye SMS khatarnak ho sakta hai. Risk score {risk}. {reason}',
+    en: 'Warning! This SMS looks suspicious. Risk score {risk}. {reason}',
+  },
+  callMemberButton: {
+    hi: '{name} ko call karein',
+    en: 'Call {name}',
+  },
+  enterMemberPhone: {
+    hi: 'Neeche {name} ka phone number daaliye.',
+    en: "Please enter {name}'s phone number below.",
+  },
+  askAddressAs: {
+    hi: 'Aapke parivaar wale aapko kya bulate hain?',
+    en: 'What does your family call you?',
+  },
+  askFamilyNameForRelation: {
+    hi: 'Aapke {relation} ka naam boliye.',
+    en: "What's your {relation}'s name?",
+  },
+  askFamilyNameGeneric: {
+    hi: 'Kisko alert bhejun? Naam boliye.',
+    en: 'Who should I alert? Please say their name.',
+  },
+  askNumberForName: {
+    hi: '{name} ka 10 ankon ka phone number boliye ya screen par likhiye.',
+    en: "Please say or type {name}'s 10 digit phone number.",
+  },
+  blankContactPrompt: {
+    hi: 'Parivaar ka sadasya — kripya unka naam boliye.',
+    en: 'Family contact — please say or type their name.',
+  },
+  familyConfirmNotice: {
+    hi: '{name} को केवल रिस्क स्कोर और स्कैम प्रकार भेजा जाएगा — ट्रांसक्रिप्ट कभी साझा नहीं होता।',
+    en: 'Shares only risk score and scam type with {name}. Call transcripts are never sent.',
+  },
+  shareWarning: {
+    hi: 'Pause चेतावनी ({time}): {name} को संदिग्ध कॉल ({scamType}, Risk {risk}/100) की सूचना। कृपया तुरंत बात करें।',
+    en: 'Pause Safety Warning ({time}): {name} had a suspicious call ({scamType}, Risk {risk}/100). Please check in before sharing OTP or money.',
+  },
+} as const;
+
+export type AlertTemplateKey = keyof typeof ALERT_TEMPLATES;
+
+export type TemplateVars = {
+  lang?: AppLanguage;
+  name?: string;
+  risk?: number | string;
+  scamType?: string;
+  time?: string;
+  masked?: string;
+  reason?: string;
+  relation?: string;
+  digits?: string;
+  label?: string;
+};
+
+export function t(key: AlertTemplateKey, vars: TemplateVars = {}): string {
+  const lang: AppLanguage = vars.lang ?? 'en';
+  const rawTemplate = ALERT_TEMPLATES[key][lang];
+  const fallbackName = NEUTRAL_LABELS.familyMember[lang];
+  const replacements: Record<string, string> = {
+    name: (vars.name && vars.name.trim()) || fallbackName,
+    risk: vars.risk !== undefined ? String(vars.risk) : '0',
+    scamType: vars.scamType ?? SCAM_TYPE_LABELS.none[lang],
+    time:
+      vars.time ??
+      new Date().toLocaleTimeString(lang === 'hi' ? 'hi-IN' : 'en-IN', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    masked: vars.masked ?? 'unknown',
+    reason: vars.reason ?? '',
+    relation: vars.relation ?? NEUTRAL_LABELS.familyContact[lang],
+    digits: vars.digits ?? '',
+    label: vars.label ?? '',
+  };
+
+  return rawTemplate.replace(/\{(\w+)\}/g, (_match, token: string) =>
+    token in replacements ? replacements[token] : ''
+  );
+}
+
 export const STANDARD_ALERTS = {
   yellowTitle: {
     en: 'Pause Caution',
     hi: 'Pause सावधानी',
   },
   yellowBody: {
-    en: "Careful: this caller may be a scammer. Don't share OTP or PIN.",
-    hi: 'सावधान: यह कॉलर धोखेबाज़ हो सकता है। कोई OTP या PIN साझा न करें।',
+    en: t('yellowBody', { lang: 'en' }),
+    hi: t('yellowBody', { lang: 'hi' }),
   },
   redTitle: {
     en: 'Pause Scam Warning',
     hi: 'Pause धोखाधड़ी चेतावनी',
   },
-  redBody: (lang: AppLanguage, scamType: ScamType): string => {
-    const label = SCAM_TYPE_LABELS[scamType][lang];
-    if (lang === 'hi') {
-      return `संभावित धोखाधड़ी: ${label}। बैंक और पुलिस कभी कॉल पर OTP या पैसे नहीं मांगते। कॉल काट दें।`;
-    }
-    return `Likely scam: ${label}. Banks and police never ask for OTP or money on calls. Hang up.`;
-  },
+  redBody: (lang: AppLanguage, scamType: ScamType): string =>
+    t('redBody', {
+      lang,
+      scamType: SCAM_TYPE_LABELS[scamType][lang],
+    }),
 } as const;
 
 export function buildOneLineSmsVerdict(
@@ -95,10 +232,12 @@ export function buildOneLineSmsVerdict(
 export const VOICE_PROMPTS = {
   hi: {
     askLanguage: 'Aap kis bhasha mein baat karna chahenge? Hindi ya English?',
-    askFamilyName: 'Kiska number? Naam boliye.',
-    confirmContact: (name: string, masked: string) => `${name}, ${masked}. Sahi hai?`,
+    askAddressAs: t('askAddressAs', { lang: 'hi' }),
+    askFamilyName: t('askFamilyNameGeneric', { lang: 'hi' }),
+    confirmContact: (name: string, masked: string) =>
+      t('confirmContact', { lang: 'hi', name, masked }),
     pairingCodeSpoken: (spacedDigits: string) =>
-      `Family phone jodne ke liye 6 ankon ka code hai: ${spacedDigits}.`,
+      t('pairingCodeSpoken', { lang: 'hi', digits: spacedDigits }),
     startListening: 'Main sun raha hoon. Phone speaker par rakhiye.',
     callDetectedOffer: 'Naya call aaya hai. Kya main sunu? Pause suno boliye.',
     riskYellow: 'Dhyan dijiye. Koi OTP ya paisa mat dijiye.',
@@ -107,22 +246,23 @@ export const VOICE_PROMPTS = {
     askHangUp: 'Kaat du?',
     pressRedButton: 'Laal button dabaiye, phone kaat dijiye.',
     fakeCallEnded: 'Call kaat diya gaya hai. Aap surakshit hain.',
-    familyAlertMessage: (risk: number) =>
-      `Papa ek sandigdh call par the. Risk ${risk}. Unhe call kariye.`,
-    reportConfirm: (maskedNumber: string) => `1930 par report karu? Number ${maskedNumber}.`,
+    familyAlertMessage: (risk: number, name?: string) =>
+      t('familyAlertMessage', { lang: 'hi', risk, name }),
+    oneSidedAlert: (name?: string) => t('oneSidedAlert', { lang: 'hi', name }),
+    reportConfirm: (maskedNumber: string) =>
+      t('reportConfirm', { lang: 'hi', masked: maskedNumber }),
     noiseWarning: 'Bahut shor hai. Phone thoda paas rakhiye.',
     twoMissesPrompt: 'Kaatna hai ya sunte rahu? Haan ya na boliye.',
-    fuzzyConfirm: (commandLabel: string) => `Aapne kaha '${commandLabel}'? Haan ya na.`,
+    fuzzyConfirm: (commandLabel: string) =>
+      t('fuzzyConfirm', { lang: 'hi', label: commandLabel }),
     weakInternet: 'Internet kamzor hai, main basic check kar raha hoon.',
     micBlocked:
       'Main is phone par call nahi sun pa raha. Doosre phone par Pause chalaiye aur speaker ke paas rakhiye.',
     falseAlarmAck: 'Theek hai, maine is baat ko surakshit maan liya hai.',
     stoppedListening: 'Theek hai, main sunna band kar raha hoon.',
     pausedListening: 'Pause ruk gaya hai. Dobara shuru karne ke liye Pause suno boliye.',
-    smsSafe: (risk: number) =>
-      `Ye SMS surakshit lag raha hai. Risk score ${risk}. Phir bhi anjaan link par click na karein.`,
-    smsRisky: (risk: number, reason: string) =>
-      `Savdhaan! Ye SMS khatarnak ho sakta hai. Risk score ${risk}. ${reason}`,
+    smsSafe: (risk: number) => t('smsSafe', { lang: 'hi', risk }),
+    smsRisky: (risk: number, reason: string) => t('smsRisky', { lang: 'hi', risk, reason }),
     permMic:
       'Call aur aapki awaaz sunne ke liye microphone ki anumati chahiye. Agli screen par Allow dabaiye.',
     permPhone:
@@ -135,10 +275,12 @@ export const VOICE_PROMPTS = {
   },
   en: {
     askLanguage: 'Which language would you prefer? Hindi or English?',
-    askFamilyName: 'Whose number should I save? Please say the name.',
-    confirmContact: (name: string, masked: string) => `${name}, ${masked}. Is that right?`,
+    askAddressAs: t('askAddressAs', { lang: 'en' }),
+    askFamilyName: t('askFamilyNameGeneric', { lang: 'en' }),
+    confirmContact: (name: string, masked: string) =>
+      t('confirmContact', { lang: 'en', name, masked }),
     pairingCodeSpoken: (spacedDigits: string) =>
-      `To link your family phone, the 6 digit code is: ${spacedDigits}.`,
+      t('pairingCodeSpoken', { lang: 'en', digits: spacedDigits }),
     startListening: 'I am listening. Please put the phone on speaker.',
     callDetectedOffer: 'A phone call started. Say Pause listen if you want me to guard this call.',
     riskYellow: 'Please be careful. Do not share any OTP or send money.',
@@ -147,22 +289,23 @@ export const VOICE_PROMPTS = {
     askHangUp: 'Should I hang up?',
     pressRedButton: 'Press the red button to hang up the call.',
     fakeCallEnded: 'The simulated call has ended. You are safe.',
-    familyAlertMessage: (risk: number) =>
-      `Papa was on a suspicious call. Risk ${risk}. Please call them now.`,
-    reportConfirm: (maskedNumber: string) => `Report to 1930? Number ${maskedNumber}.`,
+    familyAlertMessage: (risk: number, name?: string) =>
+      t('familyAlertMessage', { lang: 'en', risk, name }),
+    oneSidedAlert: (name?: string) => t('oneSidedAlert', { lang: 'en', name }),
+    reportConfirm: (maskedNumber: string) =>
+      t('reportConfirm', { lang: 'en', masked: maskedNumber }),
     noiseWarning: 'There is too much noise. Please hold the phone a little closer.',
     twoMissesPrompt: 'Should I hang up or keep listening? Please say yes or no.',
-    fuzzyConfirm: (commandLabel: string) => `Did you say '${commandLabel}'? Yes or no.`,
+    fuzzyConfirm: (commandLabel: string) =>
+      t('fuzzyConfirm', { lang: 'en', label: commandLabel }),
     weakInternet: 'Internet is weak, I am running basic safety checks.',
     micBlocked:
       'I cannot hear the call on this phone. Please run Pause on a second phone and place it near the speaker.',
     falseAlarmAck: 'Okay, I lowered the warning and marked that phrase safe for this call.',
     stoppedListening: 'Okay, I have stopped listening.',
     pausedListening: 'Pause is paused. Say Pause listen to resume.',
-    smsSafe: (risk: number) =>
-      `This SMS looks safe. Risk score ${risk}. Still, do not tap unknown links.`,
-    smsRisky: (risk: number, reason: string) =>
-      `Warning! This SMS looks suspicious. Risk score ${risk}. ${reason}`,
+    smsSafe: (risk: number) => t('smsSafe', { lang: 'en', risk }),
+    smsRisky: (risk: number, reason: string) => t('smsRisky', { lang: 'en', risk, reason }),
     permMic:
       'Pause needs microphone permission to listen to speakerphone calls and your voice commands.',
     permPhone:

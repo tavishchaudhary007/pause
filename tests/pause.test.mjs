@@ -13,7 +13,11 @@ const {
   matchRulesInText,
   shouldTriggerOneSidedDigitAlert,
 } = require('../.test-dist/engine/riskEngine.js');
-const { matchVoiceCommand, parseWakeWordStart } = require('../.test-dist/engine/voiceCommands.js');
+const {
+  extractCleanContactName,
+  matchVoiceCommand,
+  parseWakeWordStart,
+} = require('../.test-dist/engine/voiceCommands.js');
 const {
   ACCESSIBILITY_FLAT_MIC_WINDOW_MS,
   ONE_SIDED_CHEEK_VIBRATION,
@@ -35,10 +39,19 @@ const {
   verifyPin,
 } = require('../.test-dist/engine/modeHelpers.js');
 const {
+  NEUTRAL_LABELS,
   SCAM_HOW_IT_WORKS,
   STANDARD_ALERTS,
   buildOneLineSmsVerdict,
+  t,
 } = require('../.test-dist/i18n/strings.js');
+const {
+  DEMO_PROFILE,
+  getDisplayNameFromProfile,
+  hasExplicitDisplayName,
+  migrateLegacyProfileAndSettings,
+  sanitizeMigratedContacts,
+} = require('../.test-dist/storage/profileModel.js');
 const {
   buildExpiryTimestamp,
   purgeExpiredTranscriptRecords,
@@ -48,18 +61,17 @@ const {
   pushNavScreen,
 } = require('../.test-dist/engine/navigationHistory.js');
 
-test('constants and .env hold Pause name, Worker URL, and all wake word variants', () => {
-  const envPath = path.resolve(process.cwd(), '.env');
-  const envContent = fs.readFileSync(envPath, 'utf8');
-  assert.match(
-    envContent,
-    /^EXPO_PUBLIC_WORKER_URL=https:\/\/pause-guardian-worker\.tavishchoudhary344\.workers\.dev$/m
-  );
+test('constants and .env.example hold Pause name, clean Worker default, and wake word variants', () => {
+  const envExamplePath = path.resolve(process.cwd(), '.env.example');
+  const envExample = fs.readFileSync(envExamplePath, 'utf8');
+  assert.match(envExample, /^GEMINI_API_KEY=your_key_here$/m);
+  assert.match(envExample, /^GEMINI_MODEL=gemini-2\.5-flash$/m);
+  assert.match(envExample, /^SARVAM_API_KEY=your_key_here$/m);
+  assert.match(envExample, /^VAPID_PUBLIC_KEY=your_vapid_public_key_here$/m);
+  assert.match(envExample, /^VAPID_PRIVATE_KEY=your_vapid_private_key_here$/m);
   assert.equal(APP_CONFIG.APP_NAME, 'Pause');
-  assert.equal(
-    APP_CONFIG.DEFAULT_WORKER_URL,
-    'https://pause-guardian-worker.tavishchoudhary344.workers.dev'
-  );
+  assert.equal(APP_CONFIG.DEFAULT_WORKER_URL, '');
+  assert.doesNotMatch(APP_CONFIG.DEFAULT_WORKER_URL, /tavish/i);
   assert.deepEqual(
     [...WAKE_WORD.VARIANTS],
     ['pause', 'paus', 'pauz', 'pose', 'पॉज़', 'पॉज']
@@ -199,6 +211,15 @@ test('SMS local evaluator flags suspicious phishing SMS and allows benign SMS', 
     'Your bank account blocked! Verify KYC within 10 minutes at http://bit.ly/fakekyc with OTP'
   );
   assert.ok(scamSms.ruleScore >= 70);
+
+  const kycSuspendSms = evaluateSmsLocally('Your SBI KYC is suspended, send OTP 482910');
+  assert.ok(kycSuspendSms.ruleScore >= 70);
+  assert.equal(kycSuspendSms.scamType, 'fake_bank_kyc');
+
+  const bankAlertSms = evaluateSmsLocally(
+    'Your SBI OTP for txn Rs 499 is 812345. Never share your OTP with anyone.'
+  );
+  assert.ok(bankAlertSms.ruleScore < 40);
 
   const benignSms = evaluateSmsLocally('Your Amazon parcel has been delivered to your security guard.');
   assert.ok(benignSms.ruleScore < 40);
@@ -387,7 +408,7 @@ test('Sarvam STT chunk config, fallback rules, and Worker /stt route match requi
   assert.match(buildSarvamFallbackMessage('en', 'timeout'), />4s/);
 
   const workerSource = fs.readFileSync(
-    path.resolve(process.cwd(), 'cloudflare-worker/src/index.ts'),
+    path.resolve(process.cwd(), 'worker/src/index.ts'),
     'utf8'
   );
   assert.match(workerSource, /url\.pathname === '\/stt'/);
@@ -621,8 +642,305 @@ test('one-sided mode catches user speech patterns, caps non-PIN/non-digit risk a
   // Long-short-long repeated twice pattern & Worker oneSided prompt check
   assert.deepEqual(ONE_SIDED_CHEEK_VIBRATION, [0, 500, 120, 180, 120, 500, 350, 500, 120, 180, 120, 500]);
   const workerSrc = fs.readFileSync(
-    path.resolve(process.cwd(), 'cloudflare-worker/src/index.ts'),
+    path.resolve(process.cwd(), 'worker/src/index.ts'),
     'utf8'
   );
   assert.match(workerSrc, /body\.oneSided/);
+});
+
+test('Express server starts without keys and handles config, key_not_set, family push API, and WebRTC signaling', async () => {
+  const prevGemini = process.env.GEMINI_API_KEY;
+  const prevSarvam = process.env.SARVAM_API_KEY;
+  const prevVapidPub = process.env.VAPID_PUBLIC_KEY;
+  const prevVapidPriv = process.env.VAPID_PRIVATE_KEY;
+  delete process.env.GEMINI_API_KEY;
+  delete process.env.SARVAM_API_KEY;
+  delete process.env.VAPID_PUBLIC_KEY;
+  delete process.env.VAPID_PRIVATE_KEY;
+
+  const { startPauseServer } = require('../server/index.js');
+  const { WebSocket } = require('ws');
+  const { server } = startPauseServer(0, { storePath: null });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const addr = server.address();
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    const cfgRes = await fetch(`${base}/api/config`);
+    assert.equal(cfgRes.status, 200);
+    const cfg = await cfgRes.json();
+    assert.equal(cfg.aiConfigured, false);
+    assert.equal(cfg.sttConfigured, false);
+    assert.equal(cfg.webPushReady, true);
+    assert.ok(typeof cfg.vapidPublicKey === 'string' && cfg.vapidPublicKey.length > 20);
+
+    const analyzeRes = await fetch(`${base}/api/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ transcript: 'Sir tell me OTP', source: 'call', userLanguage: 'hi' }),
+    });
+    assert.equal(analyzeRes.status, 200);
+    assert.deepEqual(await analyzeRes.json(), { error: 'key_not_set' });
+
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array([82, 73, 70, 70])], { type: 'audio/wav' }), 'test.wav');
+    const sttRes = await fetch(`${base}/api/stt`, { method: 'POST', body: form });
+    assert.equal(sttRes.status, 200);
+    assert.deepEqual(await sttRes.json(), { error: 'key_not_set' });
+
+    // Family Web Push subscribe + metadata-only alert route
+    const subRes = await fetch(`${base}/api/family/subscribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: '654321', subscription: null }),
+    });
+    assert.equal(subRes.status, 200);
+    assert.equal((await subRes.json()).ok, true);
+
+    const alertRes = await fetch(`${base}/api/family/alert`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code: '654321',
+        riskScore: 85,
+        scamType: 'fake_bank_kyc',
+        timestamp: 1700000000000,
+        transcript: 'SECRET SHOULD BE STRIPPED',
+      }),
+    });
+    assert.equal(alertRes.status, 200);
+    const alertJson = await alertRes.json();
+    assert.equal(alertJson.ok, true);
+    assert.match(
+      alertJson.alert.message,
+      /aapke parivaar ke sadasya ke phone par ek sandigdh call aayi\. Risk 85\. Turant unhe call kijiye\./
+    );
+    assert.equal(alertJson.alert.transcript, undefined);
+
+    const customAlertRes = await fetch(`${base}/api/family/alert`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code: '654321',
+        riskScore: 91,
+        scamType: 'digital_arrest',
+        displayName: 'Mummy',
+        timestamp: 1700000001000,
+      }),
+    });
+    assert.equal(customAlertRes.status, 200);
+    const customAlertJson = await customAlertRes.json();
+    assert.match(
+      customAlertJson.alert.message,
+      /^Mummy ke phone par ek sandigdh call aayi\. Risk 91\. Turant unhe call kijiye\. \(/
+    );
+
+    const alertsListRes = await fetch(`${base}/api/family/alerts?code=654321`);
+    const alertsList = await alertsListRes.json();
+    assert.equal(alertsList.alerts.length, 2);
+
+    // WebRTC WebSocket signaling room create + join + hangup
+    const hostWs = new WebSocket(`ws://127.0.0.1:${addr.port}/ws/call`);
+    await new Promise((resolve) => hostWs.once('open', resolve));
+    hostWs.send(JSON.stringify({ type: 'create' }));
+    const created = await new Promise((resolve) =>
+      hostWs.once('message', (d) => resolve(JSON.parse(String(d))))
+    );
+    assert.equal(created.type, 'created');
+    assert.match(created.roomCode, /^\d{6}$/);
+
+    const callerWs = new WebSocket(`ws://127.0.0.1:${addr.port}/ws/call`);
+    await new Promise((resolve) => callerWs.once('open', resolve));
+    callerWs.send(JSON.stringify({ type: 'join', roomCode: created.roomCode }));
+    const joined = await new Promise((resolve) =>
+      callerWs.once('message', (d) => resolve(JSON.parse(String(d))))
+    );
+    assert.equal(joined.type, 'joined');
+
+    hostWs.close();
+    callerWs.close();
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    if (prevGemini !== undefined) process.env.GEMINI_API_KEY = prevGemini;
+    if (prevSarvam !== undefined) process.env.SARVAM_API_KEY = prevSarvam;
+    if (prevVapidPub !== undefined) process.env.VAPID_PUBLIC_KEY = prevVapidPub;
+    if (prevVapidPriv !== undefined) process.env.VAPID_PRIVATE_KEY = prevVapidPriv;
+  }
+});
+
+test('live voice suggested scam lines score >= 70 and safe line scores < 40', () => {
+  const mkEntry = (id, text) => ({
+    id,
+    timestamp: Date.now(),
+    text,
+    confidence: 0.95,
+    isFinal: true,
+    matchedRuleIds: matchRulesInText(text).map((m) => m.id),
+    markedSafe: false,
+  });
+
+  const line1 = computeRiskEvaluation({
+    entries: [mkEntry('1', 'Aapka KYC expire ho gaya hai, OTP batayiye')],
+    ignoredRuleIds: new Set(),
+    llmResult: null,
+    falseAlarmPenalty: 0,
+    frozen: false,
+    previousRisk: 0,
+  });
+  assert.ok(line1.finalRisk >= 70, `Expected KYC expire + OTP >= 70, got ${line1.finalRisk}`);
+
+  const all3 = computeRiskEvaluation({
+    entries: [
+      mkEntry('1', 'Aapka KYC expire ho gaya hai, OTP batayiye'),
+      mkEntry('2', "This is CBI, you are under digital arrest, don't tell anyone"),
+      mkEntry('3', 'AnyDesk install kijiye, abhi turant'),
+    ],
+    ignoredRuleIds: new Set(),
+    llmResult: null,
+    falseAlarmPenalty: 0,
+    frozen: false,
+    previousRisk: 0,
+  });
+  assert.equal(all3.finalRisk, 100);
+
+  const safeLine = computeRiskEvaluation({
+    entries: [mkEntry('s', 'Aapka parcel aa gaya hai, ghar par hain?')],
+    ignoredRuleIds: new Set(),
+    llmResult: null,
+    falseAlarmPenalty: 0,
+    frozen: false,
+    previousRisk: 0,
+  });
+  assert.ok(safeLine.finalRisk < 40, `Expected safe parcel line < 40, got ${safeLine.finalRisk}`);
+});
+
+test('UserProfile getDisplayName priority and neutral fallbacks have zero hardcoded people', () => {
+  assert.equal(getDisplayNameFromProfile(null, 'en'), 'your family member');
+  assert.equal(getDisplayNameFromProfile(null, 'hi'), 'aapke parivaar ke sadasya');
+  assert.equal(hasExplicitDisplayName({ protectedName: '', addressAs: '' }), false);
+
+  assert.equal(
+    getDisplayNameFromProfile({ protectedName: 'Ramesh', addressAs: '', language: 'hi' }, 'en'),
+    'Ramesh'
+  );
+  assert.equal(
+    getDisplayNameFromProfile({ protectedName: 'Ramesh', addressAs: 'Dadaji', language: 'hi' }, 'hi'),
+    'Dadaji'
+  );
+  assert.equal(hasExplicitDisplayName({ protectedName: '', addressAs: 'Mummy' }), true);
+  assert.equal(NEUTRAL_LABELS.familyContact.en, 'Family contact');
+  assert.equal(NEUTRAL_LABELS.familyContact.hi, 'Parivaar ka sadasya');
+});
+
+test('legacy MMKV migration clears old hardcoded seed defaults while preserving user choices', () => {
+  const legacyRes = migrateLegacyProfileAndSettings({
+    storedSettings: {
+      familyContactName: ['Ro', 'han'].join(''),
+      familyContactPhone: ['98000', '77889'].join(''),
+      profileSetupCompleted: false,
+      language: 'hi',
+    },
+    storedProfile: {
+      protectedName: '',
+      addressAs: ['Pa', 'pa'].join(''),
+      language: 'hi',
+    },
+    storedContacts: [
+      { id: 'default_rohan', name: ['Ro', 'han'].join(''), phone: ['98000', '77889'].join('') },
+      { id: 'c_daughter', name: 'Priya', relation: 'Daughter', phone: '9811122233' },
+    ],
+  });
+
+  assert.equal(legacyRes.migrated, true);
+  assert.equal(legacyRes.settingsPatch.familyContactName, '');
+  assert.equal(legacyRes.settingsPatch.familyContactPhone, '');
+  assert.equal(legacyRes.settingsPatch.needsIdentitySetup, true);
+  assert.equal(legacyRes.profile.addressAs, '');
+  assert.equal(legacyRes.contacts.length, 1);
+  assert.deepEqual(legacyRes.contacts[0], {
+    id: 'c_daughter',
+    name: 'Priya',
+    relation: 'Daughter',
+    phone: '9811122233',
+  });
+
+  // Explicit user configuration is untouched
+  const userConfigured = migrateLegacyProfileAndSettings({
+    storedSettings: {
+      familyContactName: 'Priya',
+      familyContactPhone: '9811122233',
+      profileSetupCompleted: true,
+      language: 'hi',
+    },
+    storedProfile: {
+      protectedName: 'Sunita',
+      addressAs: 'Mummy',
+      language: 'hi',
+    },
+    storedContacts: [{ id: 'c_priya', name: 'Priya', relation: 'Daughter', phone: '9811122233' }],
+  });
+  assert.equal(userConfigured.migrated, false);
+  assert.equal(userConfigured.profile.addressAs, 'Mummy');
+
+  const cleaned = sanitizeMigratedContacts([{ id: 'c_friend', name: 'Asha', phone: '9999988888' }]);
+  assert.equal(cleaned.contacts[0].relation, 'Other');
+});
+
+test('gender-neutral templates fill displayName or fallback properly', () => {
+  assert.equal(
+    t('familyAlertMessage', { lang: 'en', name: 'Mummy', risk: 82 }),
+    'Mummy just had a suspicious call. Risk 82. Please call them now.'
+  );
+  assert.equal(
+    t('familyAlertMessage', { lang: 'hi', name: 'Mummy', risk: 82 }),
+    'Mummy ke phone par ek sandigdh call aayi. Risk 82. Turant unhe call kijiye.'
+  );
+  assert.equal(
+    t('familyAlertMessage', { lang: 'en', name: '', risk: 75 }),
+    'your family member just had a suspicious call. Risk 75. Please call them now.'
+  );
+  assert.equal(
+    t('oneSidedAlert', { lang: 'hi', name: '' }),
+    'aapke parivaar ke sadasya ek call par OTP ya PIN bol rahe ho sakte hain. Turant call kijiye.'
+  );
+  assert.equal(t('callMemberButton', { lang: 'en', name: 'Mummy' }), 'Call Mummy');
+  assert.equal(t('callMemberButton', { lang: 'hi', name: 'Mummy' }), 'Mummy ko call karein');
+  assert.equal(t('enterMemberPhone', { lang: 'en', name: 'Mummy' }), "Please enter Mummy's phone number below.");
+});
+
+test('voice relation commands recognize all 11 Hindi relations, English equivalents, and clean names', () => {
+  const cases = [
+    ['mere beta ko alert bhejo', 'Son'],
+    ['mere bete ka number jodo', 'Son'],
+    ['meri beti', 'Daughter'],
+    ['mere pati', 'Spouse'],
+    ['meri patni ko alert bhejo', 'Spouse'],
+    ['mere bhai', 'Brother'],
+    ['meri behen', 'Sister'],
+    ['mere pota ko alert bhejo', 'Grandchild'],
+    ['meri poti ko alert bhejo', 'Grandchild'],
+    ['mere dost', 'Friend'],
+    ['mere padosi ko alert bhejo', 'Neighbour'],
+    ['alert my daughter', 'Daughter'],
+    ['send alert to my spouse', 'Spouse'],
+    ['family alert setup', undefined],
+    ['parivaar ko alert', undefined],
+  ];
+
+  for (const [phrase, expectedRelation] of cases) {
+    const match = matchVoiceCommand(phrase, 0.9);
+    assert.ok(match, `Expected command match for "${phrase}"`);
+    assert.equal(match.intent, 'setup_family_alert', `Expected setup_family_alert for "${phrase}"`);
+    assert.equal(match.relation, expectedRelation, `Wrong relation for "${phrase}"`);
+  }
+
+  assert.equal(extractCleanContactName('meri beti Priya hai'), 'Priya');
+  assert.equal(extractCleanContactName('my daughter Ananya'), 'Ananya');
+});
+
+test('DEMO_PROFILE stays strictly isolated from real users', () => {
+  assert.equal(DEMO_PROFILE.protectedName, 'Demo User');
+  assert.equal(DEMO_PROFILE.contacts[0].name, 'Demo Family');
+  assert.equal(DEMO_PROFILE.contacts[0].relation, 'Son');
 });

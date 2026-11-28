@@ -110,6 +110,9 @@ const styles = StyleSheet.create({
   dialog: {
     borderWidth: 1,
     gap: 12,
+    maxWidth: 400,
+    width: '100%',
+    alignSelf: 'center',
   },
   titleRow: {
     flexDirection: 'row',

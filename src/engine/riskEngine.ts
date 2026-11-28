@@ -168,6 +168,18 @@ export const SCAM_RULES: RuleDefinition[] = [
       /किसी\s*को\s*मत\s*बताना/u,
     ],
   },
+  {
+    id: 'kyc_account_threat',
+    label: 'Claimed KYC expired or account suspended',
+    labelHi: 'KYC एक्सपायर या खाता बंद होने का डर',
+    points: 40,
+    impliedScamType: 'fake_bank_kyc',
+    patterns: [
+      /\bkyc\b.*\b(expir|suspend|block|pend|band|deactivat|clos)/i,
+      /केवाईसी.*\b(बंद|एक्सपायर|समाप्त|रुका)/u,
+      /\b(account|khata|card|sim)\b.*\b(suspend|block|deactivat|band|clos)/i,
+    ],
+  },
 ];
 
 export const SCAM_RULES_ONE_SIDED: RuleDefinition[] = [
@@ -429,9 +441,25 @@ export function evaluateSmsLocally(smsText: string): {
 } {
   const matches = matchRulesInText(smsText);
   const suspiciousUrl = /(bit\.ly|tinyurl|apk|kyc-?update|verify-?account|http:\/\/)/i.test(smsText);
+  const kycOrAccountThreat =
+    /(\bkyc\b.*\b(suspend|block|expir|deactivat|update|pend|clos)|\b(account|card|sim|power|electricity)\b.*\b(suspend|block|deactivat|disconnect|clos))/i.test(
+      smsText
+    );
+  const solicitOtp =
+    /\b(send|forward|share|bhej)\s+(your\s+|me\s+|the\s+)?\botp\b/i.test(smsText) &&
+    !/\b(do\s+not|don'?t|never)\s+share\b/i.test(smsText);
+
   let ruleScore = matches.reduce((sum, m) => sum + m.points, 0);
   const reasons = matches.map((m) => m.label);
 
+  if (kycOrAccountThreat) {
+    ruleScore += 45;
+    reasons.push('Threatened KYC suspension or account / service block');
+  }
+  if (solicitOtp) {
+    ruleScore += 20;
+    reasons.push('Asked you to send or forward an OTP');
+  }
   if (suspiciousUrl) {
     ruleScore += 25;
     reasons.push('Contains suspicious unverified link or APK download');

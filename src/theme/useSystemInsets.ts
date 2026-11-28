@@ -9,6 +9,9 @@ export type SystemInsets = {
 const ANDROID_EDGE_NAV_BAR_DP = 56;
 
 function measureSystemInsets(): SystemInsets {
+  if (Platform.OS === 'web') {
+    return { top: 12, bottom: 12 };
+  }
   if (Platform.OS === 'ios') {
     return { top: 48, bottom: 24 };
   }

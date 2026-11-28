@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
+import { Platform } from 'react-native';
 import { requireOptionalNativeModule } from 'expo';
 import { setPauseFontsReady } from './pauseTheme';
 
 /**
  * Loads bundled @expo-google-fonts typefaces cleanly on startup when ExpoFontLoader
- * is compiled into the binary; falls back silently on older Dev Client APKs.
+ * is compiled into the binary (or on web); falls back silently on older Dev Client APKs.
  */
 export function usePauseFonts(): boolean {
   const [ready, setReady] = useState(false);
@@ -14,11 +15,13 @@ export function usePauseFonts(): boolean {
 
     const loadAll = async () => {
       try {
-        const nativeFontLoader = requireOptionalNativeModule('ExpoFontLoader');
-        if (!nativeFontLoader) {
-          setPauseFontsReady(false);
-          if (active) setReady(true);
-          return;
+        if (Platform.OS !== 'web') {
+          const nativeFontLoader = requireOptionalNativeModule('ExpoFontLoader');
+          if (!nativeFontLoader) {
+            setPauseFontsReady(false);
+            if (active) setReady(true);
+            return;
+          }
         }
 
         // Lazy-require so older Dev Client binaries without ExpoFontLoader do not crash at import.

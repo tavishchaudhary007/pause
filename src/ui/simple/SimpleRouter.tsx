@@ -14,6 +14,8 @@ import { LiveCallScreen } from './LiveCallScreen';
 import { ReportScreen } from './ReportScreen';
 import { SettingsScreen } from './SettingsScreen';
 import { SmsCheckScreen } from './SmsCheckScreen';
+import { LiveVoiceScreen } from '../web/LiveVoiceScreen';
+import { WebCallRoomScreen } from '../web/WebCallRoomScreen';
 
 export function SimpleRouter() {
   const { screen, navigate, goBack, settings } = usePause();
@@ -24,6 +26,10 @@ export function SimpleRouter() {
     switch (screen) {
       case 'live_call':
         return <LiveCallScreen />;
+      case 'live_voice':
+        return <LiveVoiceScreen />;
+      case 'web_call':
+        return <WebCallRoomScreen />;
       case 'after_call':
         return <AfterCallScreen />;
       case 'family_mode':

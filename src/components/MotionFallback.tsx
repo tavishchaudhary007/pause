@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Animated, Easing, StyleSheet, View } from 'react-native';
+import { Animated, Easing, Platform, StyleSheet, View } from 'react-native';
 import type {
   BreathingDotProps,
   BreathingRingProps,
@@ -11,6 +11,7 @@ import type {
 
 const EASE_OUT = Easing.out(Easing.cubic);
 const BREATHE_EASE = Easing.inOut(Easing.sin);
+const USE_NATIVE_DRIVER = Platform.OS !== 'web';
 
 export function FadeRiseView({ children, style, delayMs = 0 }: FadeRiseProps) {
   const opacity = useRef(new Animated.Value(0)).current;
@@ -23,14 +24,14 @@ export function FadeRiseView({ children, style, delayMs = 0 }: FadeRiseProps) {
         duration: 260,
         delay: delayMs,
         easing: EASE_OUT,
-        useNativeDriver: true,
+        useNativeDriver: USE_NATIVE_DRIVER,
       }),
       Animated.timing(translateY, {
         toValue: 0,
         duration: 260,
         delay: delayMs,
         easing: EASE_OUT,
-        useNativeDriver: true,
+        useNativeDriver: USE_NATIVE_DRIVER,
       }),
     ]).start();
   }, [delayMs, opacity, translateY]);
@@ -57,13 +58,13 @@ export function BreathingDot({ active, color, mutedColor, size = 10 }: Breathing
           toValue: 1,
           duration: 1000,
           easing: BREATHE_EASE,
-          useNativeDriver: true,
+          useNativeDriver: USE_NATIVE_DRIVER,
         }),
         Animated.timing(pulse, {
           toValue: 0,
           duration: 1000,
           easing: BREATHE_EASE,
-          useNativeDriver: true,
+          useNativeDriver: USE_NATIVE_DRIVER,
         }),
       ])
     );
@@ -103,13 +104,13 @@ export function BreathingRing({ active, color, size, children }: BreathingRingPr
           toValue: 1,
           duration: 1000,
           easing: BREATHE_EASE,
-          useNativeDriver: true,
+          useNativeDriver: USE_NATIVE_DRIVER,
         }),
         Animated.timing(pulse, {
           toValue: 0,
           duration: 1000,
           easing: BREATHE_EASE,
-          useNativeDriver: true,
+          useNativeDriver: USE_NATIVE_DRIVER,
         }),
       ])
     );
@@ -187,13 +188,13 @@ export function QuietThinkingLine({ color, size = 6 }: QuietDotsProps) {
           toValue: 0.9,
           duration: 900,
           easing: BREATHE_EASE,
-          useNativeDriver: true,
+          useNativeDriver: USE_NATIVE_DRIVER,
         }),
         Animated.timing(pulse, {
           toValue: 0.35,
           duration: 900,
           easing: BREATHE_EASE,
-          useNativeDriver: true,
+          useNativeDriver: USE_NATIVE_DRIVER,
         }),
       ])
     );

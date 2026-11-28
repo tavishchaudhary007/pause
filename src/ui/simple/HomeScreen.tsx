@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
   ChevronRight,
   FileText,
@@ -11,12 +11,15 @@ import {
   Users,
   X,
 } from 'lucide-react-native';
+import { AiOfflineBanner } from '../../components/AiOfflineBanner';
 import { BreathingDot, BreathingRing, FadeRiseView } from '../../components/Motion';
+import { WebVoiceFallbackBar } from '../../components/WebVoiceFallbackBar';
 import { Wordmark } from '../../components/Wordmark';
 import { APP_CONFIG } from '../../constants/app';
 import { usePause } from '../../hooks/usePause';
 import { triggerLightHaptic } from '../../services/haptics';
 import { speakCalmly } from '../../services/speechService';
+import { navigateWebPath } from '../../services/webRoute';
 import { usePauseTheme } from '../../theme/pauseTheme';
 import { useSystemInsets } from '../../theme/useSystemInsets';
 
@@ -165,7 +168,29 @@ export function HomeScreen() {
         </View>
       )}
 
-      {!accessibilityEnabled && (
+      <AiOfflineBanner />
+
+      {settings.needsIdentitySetup && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            triggerLightHaptic();
+            navigate('settings');
+          }}
+          style={[
+            styles.noticeRow,
+            { backgroundColor: colors.surface, borderColor: colors.ink, borderLeftColor: colors.careful },
+          ]}
+        >
+          <Text style={[styles.noticeText, { color: colors.ink }, font('semibold', settings.language)]}>
+            {isHi
+              ? 'अपना नाम और परिवार का संपर्क अपडेट करें (टैप करें) ›'
+              : 'Tap to confirm your name & family contact in Settings ›'}
+          </Text>
+        </Pressable>
+      )}
+
+      {Platform.OS === 'android' && !accessibilityEnabled && (
         <Pressable
           accessibilityRole="button"
           onPress={() => {
@@ -247,12 +272,33 @@ export function HomeScreen() {
           <Text style={[styles.micLabel, { color: colors.ink }, font('semibold', settings.language, micActionLabel)]}>
             {micActionLabel}
           </Text>
+          <WebVoiceFallbackBar />
         </View>
       </FadeRiseView>
 
       {/* Speaker Call & Demo Call Primary Actions */}
       <FadeRiseView delayMs={120}>
         <View style={[styles.sectionHairline, { borderTopColor: colors.hairline }]}>
+          {Platform.OS === 'web' && (
+            <Pressable
+              accessibilityRole="button"
+              testID="live-voice-test-button"
+              style={[
+                styles.bigActionPill,
+                { borderColor: colors.ink, backgroundColor: colors.ink, borderRadius: radius.pill },
+              ]}
+              onPress={() => {
+                triggerLightHaptic();
+                navigate('live_voice');
+              }}
+            >
+              <Mic size={22} strokeWidth={1.5} color={colors.onInk} />
+              <Text style={[styles.bigBtnText, { color: colors.onInk }, font('semibold', 'en')]}>
+                Live test: speak like a scammer
+              </Text>
+            </Pressable>
+          )}
+
           <Pressable
             accessibilityRole="button"
             style={[
@@ -286,6 +332,31 @@ export function HomeScreen() {
               {isHi ? 'डेमो कॉल चलाएं' : 'Try a Demo Call'}
             </Text>
           </Pressable>
+
+          {Platform.OS === 'web' && (
+            <View style={{ gap: 8, paddingTop: 4 }}>
+              <Pressable
+                accessibilityRole="button"
+                style={[
+                  styles.bigActionPill,
+                  { borderColor: colors.hairline, backgroundColor: colors.surface, borderRadius: radius.pill },
+                ]}
+                onPress={() => {
+                  triggerLightHaptic();
+                  navigateWebPath('/call');
+                }}
+              >
+                <Phone size={20} strokeWidth={1.5} color={colors.ink} />
+                <Text style={[styles.bigBtnText, { color: colors.ink, fontSize: 19 }, font('medium', 'en')]}>
+                  WebRTC Call Room (/call)
+                </Text>
+              </Pressable>
+
+              <Text style={[styles.heardText, { color: colors.muted }, font('body', 'en')]}>
+                Note: Browsers cannot monitor normal SIM calls (that requires the Android app via Accessibility on speakerphone). Web runs the same brain on your mic, demos, and /call.
+              </Text>
+            </View>
+          )}
         </View>
       </FadeRiseView>
 
@@ -503,6 +574,9 @@ const styles = StyleSheet.create({
     paddingTop: 24,
     paddingBottom: 34,
     gap: 8,
+    maxWidth: 430,
+    width: '100%',
+    alignSelf: 'center',
   },
   sheetHeader: {
     flexDirection: 'row',

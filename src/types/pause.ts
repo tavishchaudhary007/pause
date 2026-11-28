@@ -8,6 +8,8 @@ export type AppScreen =
   | 'home'
   | 'history'
   | 'live_call'
+  | 'live_voice'
+  | 'web_call'
   | 'after_call'
   | 'family_mode'
   | 'report'
@@ -86,9 +88,27 @@ export type StoredTranscriptRecord = {
   entries: TranscriptEntry[];
 };
 
+export type ContactRelation =
+  | 'Son'
+  | 'Daughter'
+  | 'Spouse'
+  | 'Brother'
+  | 'Sister'
+  | 'Grandchild'
+  | 'Friend'
+  | 'Neighbour'
+  | 'Other';
+
+export type UserProfile = {
+  protectedName: string;
+  addressAs: string;
+  language: AppLanguage;
+};
+
 export type TrustedContact = {
   id: string;
   name: string;
+  relation: ContactRelation;
   phone: string;
 };
 
@@ -107,7 +127,7 @@ export type FamilyAlertItem = {
   timestamp: number;
   callerHint?: string;
   message: string;
-  deliveredVia: 'fcm' | 'worker_feed' | 'sms_fallback' | 'whatsapp_fallback' | 'local_demo';
+  deliveredVia: 'fcm' | 'worker_feed' | 'web_push' | 'sms_fallback' | 'whatsapp_fallback' | 'local_demo';
 };
 
 export type PendingFamilyAlert = {
@@ -141,7 +161,10 @@ export type AppSettings = {
   pairingCode: string;
   pairedFamilyCode: string;
   familyContactName: string;
+  familyContactRelation?: ContactRelation;
   familyContactPhone: string;
+  profileSetupCompleted?: boolean;
+  needsIdentitySetup?: boolean;
   workerUrl: string;
   workerUrlCustomized?: boolean;
   useSarvamStt: boolean;
