@@ -20,6 +20,8 @@
     "src/engine/voiceCommands.ts",
     "src/engine/modeHelpers.ts",
     "src/engine/navigationHistory.ts",
+    "src/engine/listeningStateMachine.ts",
+    "src/engine/orbPhysics.ts",
     "src/i18n/strings.ts",
     "src/storage/profileModel.ts",
     "src/storage/transcriptRetention.ts"
