@@ -397,8 +397,20 @@ export function computeRiskEvaluation(params: {
   const matchedRuleIds = Array.from(uniqueRules.keys());
   const ruleReasons = Array.from(uniqueRules.values()).map((m) => m.label);
 
+  const combinedText = activeEntries.map((e) => e.text).join(' ');
+  const wordCount = combinedText.trim().split(/\s+/).filter(Boolean).length;
+  const isIsolatedLowContext =
+    !oneSided &&
+    ruleScore <= 35 &&
+    wordCount >= 1 &&
+    wordCount <= 3 &&
+    !uniqueRules.has('upi_pin') &&
+    !uniqueRules.has('screen_share') &&
+    !uniqueRules.has('kyc_account_threat');
+
   const llmRisk = params.llmResult ? Math.max(0, Math.min(100, params.llmResult.risk)) : 0;
-  const combinedRaw = Math.max(ruleScore, llmRisk);
+  const effectiveLlmRisk = isIsolatedLowContext ? Math.min(llmRisk, 35) : llmRisk;
+  const combinedRaw = Math.max(ruleScore, effectiveLlmRisk);
   let adjustedRisk = Math.max(0, Math.min(100, combinedRaw - params.falseAlarmPenalty));
 
   const digitsOrPinSpoken =
@@ -414,9 +426,10 @@ export function computeRiskEvaluation(params: {
   // When noisy, freeze the risk meter instead of guessing higher or lower.
   const finalRisk = params.frozen ? params.previousRisk : adjustedRisk;
 
-  const combinedText = activeEntries.map((e) => e.text).join(' ');
   const llmScamType =
-    params.llmResult && params.llmResult.scam_type !== 'none' ? params.llmResult.scam_type : null;
+    !isIsolatedLowContext && params.llmResult && params.llmResult.scam_type !== 'none'
+      ? params.llmResult.scam_type
+      : null;
   const inferredType =
     finalRisk >= 40 ? llmScamType ?? inferScamTypeFromText(combinedText, matchedRuleIds) : 'none';
 

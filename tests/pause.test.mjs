@@ -60,6 +60,20 @@ const {
   popBackScreen,
   pushNavScreen,
 } = require('../.test-dist/engine/navigationHistory.js');
+const {
+  CANT_HEAR_SILENCE_MS,
+  HEARING_LEVEL_THRESHOLD,
+  createListeningSnapshot,
+  normalizeDecibelLevel,
+  normalizeNativeVolume,
+  planListeningCues,
+  reduceListening,
+  smoothListeningLevel,
+} = require('../.test-dist/engine/listeningStateMachine.js');
+const {
+  LISTENING_LABELS,
+  getListeningLabel,
+} = require('../.test-dist/i18n/strings.js');
 
 test('constants and .env.example hold Pause name, clean Worker default, and wake word variants', () => {
   const envExamplePath = path.resolve(process.cwd(), '.env.example');
@@ -70,8 +84,8 @@ test('constants and .env.example hold Pause name, clean Worker default, and wake
   assert.match(envExample, /^VAPID_PUBLIC_KEY=your_vapid_public_key_here$/m);
   assert.match(envExample, /^VAPID_PRIVATE_KEY=your_vapid_private_key_here$/m);
   assert.equal(APP_CONFIG.APP_NAME, 'Pause');
-  assert.equal(APP_CONFIG.DEFAULT_WORKER_URL, '');
-  assert.doesNotMatch(APP_CONFIG.DEFAULT_WORKER_URL, /tavish/i);
+  assert.equal(APP_CONFIG.DEFAULT_WORKER_URL, 'https://pause-guardian-worker.tavishchoudhary344.workers.dev');
+  assert.match(APP_CONFIG.DEFAULT_WORKER_URL, /workers\.dev$/);
   assert.deepEqual(
     [...WAKE_WORD.VARIANTS],
     ['pause', 'paus', 'pauz', 'pose', 'पॉज़', 'पॉज']
@@ -527,17 +541,50 @@ test('Accessibility 8-second flat-mic detector and real-call STT routing work pr
   assert.equal(selectRealCallChunkEngine({ isOnline: true, workerUrl: '' }), 'vosk');
 });
 
-test('withPauseAccessibility plugin and pause-audio native files declare required services and APIs', () => {
+test('pause-audio module declares the accessibility service and its native APIs', () => {
+  const manifestSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'modules/pause-audio/android/src/main/AndroidManifest.xml'),
+    'utf8'
+  );
+  assert.match(manifestSrc, /com\.tavish\.pause\.audio\.PauseAccessibilityService/);
+  assert.match(manifestSrc, /BIND_ACCESSIBILITY_SERVICE/);
+  assert.match(manifestSrc, /@xml\/pause_accessibility_config/);
+  assert.match(manifestSrc, /RECORD_AUDIO/);
+  assert.match(manifestSrc, /FOREGROUND_SERVICE_MICROPHONE/);
+
+  const configSrc = fs.readFileSync(
+    path.resolve(
+      process.cwd(),
+      'modules/pause-audio/android/src/main/res/xml/pause_accessibility_config.xml'
+    ),
+    'utf8'
+  );
+  assert.match(configSrc, /typeWindowStateChanged/);
+  assert.match(configSrc, /canRetrieveWindowContent="false"/);
+
+  const stringsSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'modules/pause-audio/android/src/main/res/values/strings.xml'),
+    'utf8'
+  );
+  assert.match(stringsSrc, /<string name="pause_accessibility_label">Pause call protection<\/string>/);
+  assert.match(
+    stringsSrc,
+    /Pause listens during calls on this phone to warn you about scams\. Audio is never stored\./
+  );
+
+  const serviceSrc = fs.readFileSync(
+    path.resolve(
+      process.cwd(),
+      'modules/pause-audio/android/src/main/java/com/tavish/pause/audio/PauseAccessibilityService.kt'
+    ),
+    'utf8'
+  );
+  assert.match(serviceSrc, /class PauseAccessibilityService : CorePauseAccessibilityService\(\)/);
+  assert.match(serviceSrc, /Pause accessibility connected/);
+
   const pluginSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'plugins/withPauseAccessibility.js'),
     'utf8'
-  );
-  assert.match(pluginSrc, /PauseAccessibilityService/);
-  assert.match(pluginSrc, /BIND_ACCESSIBILITY_SERVICE/);
-  assert.match(pluginSrc, /accessibility_service_config/);
-  assert.match(
-    pluginSrc,
-    /Pause listens to speakerphone calls to warn you about scams\. No audio is stored\./
   );
   assert.match(pluginSrc, /PauseCallScreeningService/);
   assert.match(pluginSrc, /BIND_SCREENING_SERVICE/);
@@ -559,6 +606,7 @@ test('withPauseAccessibility plugin and pause-audio native files declare require
     'speakThroughCallStream',
     'requestCallScreeningRole',
     'transcribeChunkOffline',
+    'isAccessibilityEnabled',
   ]) {
     assert.ok(moduleSrc.includes(symbol), `Missing pause-audio export ${symbol}`);
   }
@@ -943,4 +991,289 @@ test('DEMO_PROFILE stays strictly isolated from real users', () => {
   assert.equal(DEMO_PROFILE.protectedName, 'Demo User');
   assert.equal(DEMO_PROFILE.contacts[0].name, 'Demo Family');
   assert.equal(DEMO_PROFILE.contacts[0].relation, 'Son');
+});
+
+test('listening state moves idle -> starting -> listening and level above threshold shows hearing', () => {
+  let snapshot = createListeningSnapshot(0);
+  assert.equal(snapshot.state, 'idle');
+  assert.equal(snapshot.level, 0);
+
+  snapshot = reduceListening(snapshot, { type: 'start', now: 100 });
+  assert.equal(snapshot.state, 'starting');
+
+  snapshot = reduceListening(snapshot, { type: 'mic_open', now: 400 });
+  assert.equal(snapshot.state, 'listening');
+  assert.equal(snapshot.silentSince, 400);
+
+  // Smoothed level above the hearing threshold switches to the deformed orb.
+  snapshot = reduceListening(snapshot, {
+    type: 'level',
+    level: HEARING_LEVEL_THRESHOLD + 0.4,
+    now: 500,
+  });
+  assert.equal(snapshot.state, 'hearing');
+  assert.ok(snapshot.level > HEARING_LEVEL_THRESHOLD);
+  assert.equal(snapshot.levelAvailable, true);
+
+  // A sustained quiet level falls back to listening (0.3 exponential smoothing).
+  let quiet = snapshot;
+  for (let i = 0; i < 4; i += 1) {
+    quiet = reduceListening(quiet, { type: 'level', level: 0, now: 600 + i * 100 });
+  }
+  assert.equal(quiet.state, 'listening');
+  assert.ok(quiet.level < HEARING_LEVEL_THRESHOLD);
+
+  // A final transcript shows the processing shimmer, then returns to listening.
+  const processing = reduceListening(quiet, { type: 'final_text', now: 1000 });
+  assert.equal(processing.state, 'processing');
+  const done = reduceListening(processing, { type: 'processing_done', now: 2000 });
+  assert.equal(done.state, 'listening');
+
+  // Stopping always returns to idle with no stale level.
+  const stopped = reduceListening(done, { type: 'stop', now: 3000 });
+  assert.equal(stopped.state, 'idle');
+  assert.equal(stopped.level, 0);
+});
+
+test('8 seconds of flat level switches to cantHear, recovers on voice, and maps a silenced mic', () => {
+  let snapshot = createListeningSnapshot(0);
+  snapshot = reduceListening(snapshot, { type: 'start', now: 0 });
+  snapshot = reduceListening(snapshot, { type: 'mic_open', now: 0 });
+  snapshot = reduceListening(snapshot, { type: 'level', level: 0, now: 50 });
+  assert.equal(snapshot.state, 'listening');
+
+  // Just before the window closes we are still listening.
+  snapshot = reduceListening(snapshot, { type: 'tick', now: CANT_HEAR_SILENCE_MS - 400 });
+  assert.equal(snapshot.state, 'listening');
+
+  snapshot = reduceListening(snapshot, { type: 'tick', now: CANT_HEAR_SILENCE_MS + 100 });
+  assert.equal(snapshot.state, 'cantHear');
+  assert.equal(snapshot.cantHearReason, 'silence');
+
+  // Voice returning recovers automatically without another start.
+  const recovered = reduceListening(snapshot, {
+    type: 'level',
+    level: 0.6,
+    now: CANT_HEAR_SILENCE_MS + 700,
+  });
+  assert.equal(recovered.state, 'hearing');
+  assert.equal(recovered.cantHearReason, null);
+
+  // A hardware-silenced mic maps to cantHear with its own reason.
+  const silenced = reduceListening(createListeningSnapshot(0), {
+    type: 'cant_hear',
+    reason: 'hardware_silenced',
+    now: 20,
+  });
+  assert.equal(silenced.state, 'cantHear');
+  assert.equal(silenced.cantHearReason, 'hardware_silenced');
+
+  // Permission failures surface an error with its reason text.
+  const failed = reduceListening(createListeningSnapshot(0), {
+    type: 'error',
+    message: 'Microphone permission denied.',
+    now: 30,
+  });
+  assert.equal(failed.state, 'error');
+  assert.match(failed.errorMessage, /permission/i);
+
+  // Platforms that never report a level must not falsely accuse the user.
+  let noLevel = createListeningSnapshot(0);
+  noLevel = reduceListening(noLevel, { type: 'start', now: 0 });
+  noLevel = reduceListening(noLevel, { type: 'mic_open', now: 0 });
+  noLevel = reduceListening(noLevel, { type: 'tick', now: CANT_HEAR_SILENCE_MS + 5000 });
+  assert.equal(noLevel.state, 'listening');
+});
+
+test('start/stop earcons and spoken cues are suppressed whenever a call is active', () => {
+  const startInCall = planListeningCues({
+    edge: 'start',
+    mode: 'simple',
+    callActive: true,
+    voiceWarningsEnabled: true,
+  });
+  assert.equal(startInCall.earcon, null);
+  assert.equal(startInCall.spokenCue, false);
+  assert.equal(startInCall.haptic, 'light');
+
+  const stopInCall = planListeningCues({
+    edge: 'stop',
+    mode: 'simple',
+    callActive: true,
+    voiceWarningsEnabled: true,
+  });
+  assert.equal(stopInCall.earcon, null);
+  assert.equal(stopInCall.spokenCue, false);
+  assert.equal(stopInCall.haptic, 'double');
+
+  const simpleStart = planListeningCues({
+    edge: 'start',
+    mode: 'simple',
+    callActive: false,
+    voiceWarningsEnabled: false,
+  });
+  assert.equal(simpleStart.earcon, 'start');
+  assert.equal(simpleStart.spokenCue, true);
+  assert.equal(simpleStart.haptic, 'light');
+
+  const standardStart = planListeningCues({
+    edge: 'start',
+    mode: 'standard',
+    callActive: false,
+    voiceWarningsEnabled: false,
+  });
+  assert.equal(standardStart.earcon, 'start');
+  assert.equal(standardStart.spokenCue, false);
+
+  const standardVoice = planListeningCues({
+    edge: 'start',
+    mode: 'standard',
+    callActive: false,
+    voiceWarningsEnabled: true,
+  });
+  assert.equal(standardVoice.spokenCue, true);
+});
+
+test('native volume and RMS levels normalize to 0..1 and smooth exponentially', () => {
+  assert.equal(normalizeNativeVolume(-2), 0);
+  assert.equal(normalizeNativeVolume(0), 0);
+  assert.equal(normalizeNativeVolume(10), 1);
+  assert.ok(Math.abs(normalizeNativeVolume(5) - 0.5) < 1e-9);
+  assert.equal(normalizeNativeVolume(Number.NaN), 0);
+
+  assert.ok(normalizeDecibelLevel(-90) === 0);
+  assert.ok(normalizeDecibelLevel(-20) > 0.5);
+  assert.equal(normalizeDecibelLevel(0), 1);
+
+  assert.ok(Math.abs(smoothListeningLevel(0, 1) - 0.3) < 1e-9);
+  assert.ok(Math.abs(smoothListeningLevel(1, 0) - 0.7) < 1e-9);
+  assert.equal(smoothListeningLevel(0.5, 0.5), 0.5);
+  assert.equal(smoothListeningLevel(0, 5), 0.3);
+  assert.equal(smoothListeningLevel(1, -3), 0.7);
+});
+
+test('every listening state has a Hindi and English label so motion is never the only cue', () => {
+  const states = ['idle', 'starting', 'listening', 'hearing', 'processing', 'cantHear', 'error'];
+  for (const state of states) {
+    assert.ok(LISTENING_LABELS[state].hi.length > 0, `Missing Hindi label for ${state}`);
+    assert.ok(LISTENING_LABELS[state].en.length > 0, `Missing English label for ${state}`);
+  }
+  assert.equal(getListeningLabel('listening', 'hi'), 'सुन रहे हैं…');
+  assert.equal(getListeningLabel('hearing', 'en'), 'Hearing you');
+  assert.equal(getListeningLabel('cantHear', 'hi'), 'आवाज़ नहीं आ रही');
+  assert.equal(getListeningLabel('error', 'en'), "Mic isn't working");
+});
+
+test('background call card scores partial speech, handles actions and saves the matching call before Details', async () => {
+  const { compileFunction } = await import('node:vm');
+  const ts = require('typescript');
+  const source = fs.readFileSync('src/services/overlayCallTask.ts', 'utf8');
+  const js = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const phrase = 'Aapka KYC expire ho gaya hai, OTP batayiye';
+  const events = [
+    ['chunk', 'first.wav'], ['safe', ''], ['route', ''], ['chunk', 'second.wav'],
+    ['hangup_guide', ''], ['family', ''], ['report', ''], ['end', 'call_ended'],
+  ];
+  const updates = [], deleted = [], history = new Map(), opened = [];
+  let alerts = 0, released = false, stored;
+  const platform = {
+    activeOverlaySession: () => 'current',
+    nextOverlayEvent: () => { const [kind, value] = events.shift(); return { kind, value }; },
+    getAudioRoute: () => 'speaker',
+    decodeOverlayAudio: (_id, wav) => ({ available: true, final: wav !== 'first.wav', text: wav ? phrase : '' }),
+    updateCallOverlay: update => updates.push(update),
+    deleteChunkFile: path => deleted.push(path),
+    releaseOverlaySession: () => { released = true; },
+    showCallOverlaySummary: (risk, tier, id) => {
+      assert.equal(id, 'current');
+      assert.equal(history.get(id).riskScore, risk);
+      assert.equal(tier, 'safe');
+    },
+  };
+  const mocks = {
+    'react-native': { Linking: { openURL: async url => opened.push(url) } },
+    '../../modules/pause-audio': platform,
+    '../engine/riskEngine': require('../.test-dist/engine/riskEngine.js'),
+    '../i18n/strings': require('../.test-dist/i18n/strings.js'),
+    '../storage/mmkvStorage': {
+      loadSettings: () => ({ language: 'en', familyAlertsOptIn: true }),
+      saveCallSummary: summary => history.set(summary.id, summary),
+      saveCallTranscript24h: record => { stored = record; },
+      buildExpiryTimestamp: now => now + 86400000,
+    },
+    './familyAlerts': { dispatchFamilyAlert: async () => { alerts++; return { status: 'sent' }; } },
+  };
+  const task = {};
+  compileFunction(js, ['require', 'exports'])(name => {
+    assert.ok(name in mocks, name);
+    return mocks[name];
+  }, task);
+  await task.runOverlayCall({ id: 'current', startedAt: 1000, number: 'unknown' });
+  assert.equal(updates[0].tier, 'red');
+  assert.equal(updates[1].tier, 'safe');
+  assert.deepEqual(deleted, ['first.wav', 'second.wav']);
+  assert.equal(stored.entries.length, 1);
+  assert.equal(stored.callId, 'current');
+  assert.equal(alerts, 1);
+  assert.equal(history.get('current').familyAlertSent, true);
+  assert.deepEqual(opened, ['pause://call-card/report/current']);
+  assert.equal(released, true);
+});
+
+test('isolated "OTP" mention does not jump to 95 fake_bank_kyc from LLM over-escalation', () => {
+  const isolatedEntry = [
+    {
+      id: 'otp_only',
+      timestamp: Date.now(),
+      text: 'OTP',
+      confidence: 0.9,
+      isFinal: true,
+      matchedRuleIds: ['otp'],
+      markedSafe: false,
+    },
+  ];
+  const isolatedEval = computeRiskEvaluation({
+    entries: isolatedEntry,
+    ignoredRuleIds: new Set(),
+    llmResult: {
+      risk: 95,
+      scam_type: 'fake_bank_kyc',
+      reasons: ['Caller asked for OTP'],
+      language_detected: 'English',
+    },
+    falseAlarmPenalty: 0,
+    frozen: false,
+    previousRisk: 30,
+  });
+  assert.ok(isolatedEval.finalRisk <= 35, `Expected <= 35, got ${isolatedEval.finalRisk}`);
+  assert.equal(isolatedEval.scamType, 'none');
+
+  const fullScamEntry = [
+    {
+      id: 'scam_full',
+      timestamp: Date.now(),
+      text: 'Aapka KYC expire ho gaya hai, OTP batayiye',
+      confidence: 0.9,
+      isFinal: true,
+      matchedRuleIds: ['kyc_account_threat', 'otp'],
+      markedSafe: false,
+    },
+  ];
+  const fullScamEval = computeRiskEvaluation({
+    entries: fullScamEntry,
+    ignoredRuleIds: new Set(),
+    llmResult: {
+      risk: 95,
+      scam_type: 'fake_bank_kyc',
+      reasons: ['KYC expiry threat with OTP request'],
+      language_detected: 'hi',
+    },
+    falseAlarmPenalty: 0,
+    frozen: false,
+    previousRisk: 30,
+  });
+  assert.equal(fullScamEval.finalRisk, 95);
+  assert.equal(fullScamEval.scamType, 'fake_bank_kyc');
 });

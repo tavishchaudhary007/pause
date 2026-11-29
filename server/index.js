@@ -434,6 +434,8 @@ function createPauseServerApp(options = {}) {
       'Return ONLY JSON matching the schema: {risk: 0-100, scam_type: one of [fake_bank_kyc, electricity_cutoff, digital_arrest, courier_customs, family_emergency, investment, none], reasons: [short strings], language_detected}.',
       'Keep each reason short, plain, and clear (max 12 words).',
       'Normal delivery, medical, or family calls with no request for OTP, PIN, money, remote access, or threats must score below 35 with scam_type "none".',
+      'An isolated mention of "OTP" without bank/KYC/account/threat context, or a routine delivery/cab/service OTP (e.g., courier, Zomato, Uber), must score 35 or below with scam_type "none".',
+      'Only score 70+ as fake_bank_kyc when the caller asks for a bank/UPI/card OTP, PIN, or CVV, or links OTP to KYC expiry, account block, refund, or urgency.',
     ]
       .filter(Boolean)
       .join(' ');

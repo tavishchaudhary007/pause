@@ -18,6 +18,8 @@ export interface Env {
   GEMINI_MODEL?: string;
   SARVAM_API_KEY?: string;
   FIREBASE_SERVICE_ACCOUNT_JSON?: string;
+  /** Comma-separated list of extra allowed origins, e.g. "https://my-app.pages.dev" */
+  ALLOWED_ORIGINS?: string;
 }
 
 const VALID_SCAM_TYPES = [
@@ -69,20 +71,94 @@ type ServiceAccount = {
   private_key: string;
 };
 
-const CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-};
+/** Origins always allowed regardless of ALLOWED_ORIGINS env var. */
+const ALWAYS_ALLOWED_ORIGINS = new Set([
+  'http://localhost:3000',
+  'http://localhost:8081',
+]);
 
-function jsonResponse(data: unknown, status = 200): Response {
+/**
+ * Returns CORS headers appropriate for this request's Origin.
+ * - No Origin header (native Android): no ACAO restriction returned.
+ * - Origin in ALWAYS_ALLOWED_ORIGINS or ALLOWED_ORIGINS env or *.pages.dev: reflect it.
+ * - Any other Origin: omit ACAO so the browser blocks the cross-origin read.
+ */
+function getCorsHeaders(request: Request, env: Env): Record<string, string> {
+  const origin = request.headers.get('Origin');
+  if (!origin) {
+    // Native Android request — no Origin header; no CORS restriction needed.
+    return {
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    };
+  }
+  const extraOrigins = (env.ALLOWED_ORIGINS ?? '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  const allowed =
+    ALWAYS_ALLOWED_ORIGINS.has(origin) ||
+    extraOrigins.includes(origin) ||
+    origin.endsWith('.pages.dev');
+  return {
+    'Access-Control-Allow-Origin': allowed ? origin : '',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    Vary: 'Origin',
+  };
+}
+
+function jsonResponse(
+  data: unknown,
+  status = 200,
+  corsHeaders: Record<string, string> = {}
+): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json',
-      ...CORS_HEADERS,
+      ...corsHeaders,
     },
   });
+}
+
+/**
+ * Per-IP, per-endpoint rate limiter backed by Workers KV.
+ * Minute bucket key: `rl_min:{ip}:{endpoint}:{minute_epoch}`
+ * Day bucket key:    `rl_day:{ip}:{endpoint}:{day_epoch}`
+ */
+async function checkRateLimit(
+  env: Env,
+  ip: string,
+  endpoint: string,
+  limitPerMin: number,
+  limitPerDay: number | null
+): Promise<{ allowed: boolean; retryAfter: number }> {
+  if (!env.PAUSE_KV) return { allowed: true, retryAfter: 0 };
+
+  const now = Date.now();
+  const minBucket = Math.floor(now / 60_000);
+  const dayBucket = Math.floor(now / 86_400_000);
+  const minKey = `rl_min:${ip}:${endpoint}:${minBucket}`;
+  const dayKey = `rl_day:${ip}:${endpoint}:${dayBucket}`;
+
+  const [minRaw, dayRaw] = await Promise.all([
+    env.PAUSE_KV.get(minKey),
+    limitPerDay !== null ? env.PAUSE_KV.get(dayKey) : Promise.resolve(null),
+  ]);
+  const minCount = minRaw ? Number(minRaw) : 0;
+  const dayCount = dayRaw ? Number(dayRaw) : 0;
+
+  if (minCount >= limitPerMin) return { allowed: false, retryAfter: 60 };
+  if (limitPerDay !== null && dayCount >= limitPerDay) return { allowed: false, retryAfter: 86400 };
+
+  await Promise.all([
+    env.PAUSE_KV.put(minKey, String(minCount + 1), { expirationTtl: 61 }),
+    limitPerDay !== null
+      ? env.PAUSE_KV.put(dayKey, String(dayCount + 1), { expirationTtl: 86401 })
+      : Promise.resolve(),
+  ]);
+  return { allowed: true, retryAfter: 0 };
 }
 
 function clampRisk(value: unknown): number {
@@ -239,20 +315,38 @@ async function sendFcmPush(
   return { sent: true };
 }
 
-async function handleAnalyze(request: Request, env: Env): Promise<Response> {
+async function handleAnalyze(
+  request: Request,
+  env: Env,
+  corsHeaders: Record<string, string>
+): Promise<Response> {
+  const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+  const rl = await checkRateLimit(env, ip, 'analyze', 30, null);
+  if (!rl.allowed) {
+    return jsonResponse(
+      { error: 'rate_limit_exceeded', retry_after: rl.retryAfter },
+      429,
+      corsHeaders
+    );
+  }
+
   if (!env.GEMINI_API_KEY) {
-    return jsonResponse({ error: 'GEMINI_API_KEY secret is not configured on Worker' }, 503);
+    return jsonResponse({ error: 'GEMINI_API_KEY secret is not configured on Worker' }, 503, corsHeaders);
   }
 
   const body = (await request.json().catch(() => ({}))) as AnalyzeRequest;
   const transcript = (body.transcript ?? '').trim();
   if (!transcript) {
-    return jsonResponse({
-      risk: 0,
-      scam_type: 'none',
-      reasons: [],
-      language_detected: 'unknown',
-    } satisfies AnalyzeResponse);
+    return jsonResponse(
+      {
+        risk: 0,
+        scam_type: 'none',
+        reasons: [],
+        language_detected: 'unknown',
+      } satisfies AnalyzeResponse,
+      200,
+      corsHeaders
+    );
   }
 
   const primaryModel = env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
@@ -273,6 +367,8 @@ async function handleAnalyze(request: Request, env: Env): Promise<Response> {
     'Return ONLY JSON matching the schema: {risk: 0-100, scam_type: one of [fake_bank_kyc, electricity_cutoff, digital_arrest, courier_customs, family_emergency, investment, none], reasons: [short strings], language_detected}.',
     'Keep each reason short, plain, and clear (max 12 words).',
     'Normal delivery, medical, or family calls with no request for OTP, PIN, money, remote access, or threats must score below 35 with scam_type "none".',
+    'An isolated mention of "OTP" without bank/KYC/account/threat context, or a routine delivery/cab/service OTP (e.g., courier, Zomato, Uber), must score 35 or below with scam_type "none".',
+    'Only score 70+ as fake_bank_kyc when the caller asks for a bank/UPI/card OTP, PIN, or CVV, or links OTP to KYC expiry, account block, refund, or urgency.',
   ]
     .filter(Boolean)
     .join(' ');
@@ -349,7 +445,7 @@ async function handleAnalyze(request: Request, env: Env): Promise<Response> {
   }
 
   if (!geminiRes) {
-    return jsonResponse({ error: `Gemini upstream ${lastStatus}`, detail: lastErrText }, 502);
+    return jsonResponse({ error: `Gemini upstream ${lastStatus}`, detail: lastErrText }, 502, corsHeaders);
   }
 
   const payload = (await geminiRes.json()) as {
@@ -376,7 +472,7 @@ async function handleAnalyze(request: Request, env: Env): Promise<Response> {
         : 'unknown',
   };
 
-  return jsonResponse(result);
+  return jsonResponse(result, 200, corsHeaders);
 }
 
 const SARVAM_KEYTERMS = [
@@ -393,15 +489,29 @@ const SARVAM_KEYTERMS = [
   'account block',
 ];
 
-async function handleStt(request: Request, env: Env): Promise<Response> {
+async function handleStt(
+  request: Request,
+  env: Env,
+  corsHeaders: Record<string, string>
+): Promise<Response> {
+  const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+  const rl = await checkRateLimit(env, ip, 'stt', 20, 100);
+  if (!rl.allowed) {
+    return jsonResponse(
+      { error: 'rate_limit_exceeded', retry_after: rl.retryAfter },
+      429,
+      corsHeaders
+    );
+  }
+
   if (!env.SARVAM_API_KEY) {
-    return jsonResponse({ error: 'SARVAM_API_KEY secret is not configured on Worker' }, 503);
+    return jsonResponse({ error: 'SARVAM_API_KEY secret is not configured on Worker' }, 503, corsHeaders);
   }
 
   const incomingForm = await request.formData().catch(() => null);
   const file = incomingForm?.get('file');
   if (!file || typeof file === 'string') {
-    return jsonResponse({ error: 'Multipart form field "file" is required' }, 400);
+    return jsonResponse({ error: 'Multipart form field "file" is required' }, 400, corsHeaders);
   }
 
   const outgoingForm = new FormData();
@@ -428,7 +538,8 @@ async function handleStt(request: Request, env: Env): Promise<Response> {
         code: 403,
         detail,
       },
-      403
+      403,
+      corsHeaders
     );
   }
 
@@ -440,7 +551,8 @@ async function handleStt(request: Request, env: Env): Promise<Response> {
         code: 429,
         detail,
       },
-      429
+      429,
+      corsHeaders
     );
   }
 
@@ -448,7 +560,8 @@ async function handleStt(request: Request, env: Env): Promise<Response> {
     const detail = await sarvamRes.text().catch(() => '');
     return jsonResponse(
       { error: `Sarvam upstream ${sarvamRes.status}`, detail },
-      502
+      502,
+      corsHeaders
     );
   }
 
@@ -457,13 +570,17 @@ async function handleStt(request: Request, env: Env): Promise<Response> {
     language_code?: string;
   };
 
-  return jsonResponse({
-    transcript: typeof data.transcript === 'string' ? data.transcript.trim() : '',
-    language_code:
-      typeof data.language_code === 'string' && data.language_code.trim().length > 0
-        ? data.language_code.trim()
-        : 'unknown',
-  });
+  return jsonResponse(
+    {
+      transcript: typeof data.transcript === 'string' ? data.transcript.trim() : '',
+      language_code:
+        typeof data.language_code === 'string' && data.language_code.trim().length > 0
+          ? data.language_code.trim()
+          : 'unknown',
+    },
+    200,
+    corsHeaders
+  );
 }
 
 async function handlePairCreate(request: Request, env: Env): Promise<Response> {
@@ -613,20 +730,22 @@ async function handleAlertsFetch(request: Request, env: Env): Promise<Response> 
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const cors = getCorsHeaders(request, env);
+
     if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
+      return new Response(null, { status: 204, headers: cors });
     }
 
     const url = new URL(request.url);
     try {
       if (request.method === 'GET' && url.pathname === '/health') {
-        return jsonResponse({ ok: true, service: 'pause-guardian-worker' });
+        return jsonResponse({ ok: true, service: 'pause-guardian-worker' }, 200, cors);
       }
       if (request.method === 'POST' && url.pathname === '/analyze') {
-        return await handleAnalyze(request, env);
+        return await handleAnalyze(request, env, cors);
       }
       if (request.method === 'POST' && url.pathname === '/stt') {
-        return await handleStt(request, env);
+        return await handleStt(request, env, cors);
       }
       if (request.method === 'POST' && url.pathname === '/pair/create') {
         return await handlePairCreate(request, env);
@@ -641,11 +760,12 @@ export default {
         return await handleAlertsFetch(request, env);
       }
 
-      return jsonResponse({ error: 'Not found' }, 404);
+      return jsonResponse({ error: 'Not found' }, 404, cors);
     } catch (error) {
       return jsonResponse(
         { error: error instanceof Error ? error.message : 'Internal worker error' },
-        500
+        500,
+        cors
       );
     }
   },
