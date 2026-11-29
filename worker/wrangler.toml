@@ -10,6 +10,10 @@ id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
 
 [vars]
 GEMINI_MODEL = "gemini-3.5-flash-lite"
+# ALLOWED_ORIGINS = "https://your-app.pages.dev,https://another-app.pages.dev"
+# Comma-separated extra origins beyond localhost:3000 and localhost:8081 that
+# the Worker will reflect in Access-Control-Allow-Origin. Any *.pages.dev origin
+# is also allowed automatically without being listed here.
 
 # Set secrets via Wrangler (never commit keys):
 # npx wrangler secret put GEMINI_API_KEY

@@ -12,7 +12,7 @@ export const APP_CONFIG = {
   APP_SCHEME: 'pause',
   CYBERCRIME_HELPLINE_NUMBER: '1930',
   CYBERCRIME_PORTAL_URL: 'https://cybercrime.gov.in',
-  DEFAULT_WORKER_URL: (envWorkerUrl ?? '').trim(),
+  DEFAULT_WORKER_URL: (envWorkerUrl ?? 'https://pause-guardian-worker.tavishchoudhary344.workers.dev').trim(),
   TRANSCRIPT_RETENTION_MS: 24 * 60 * 60 * 1000,
 } as const;
 
