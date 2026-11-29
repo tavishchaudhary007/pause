@@ -33,11 +33,15 @@ import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.log10
+import kotlin.math.pow
+import kotlin.math.sin
 import kotlin.math.sqrt
 
-class PauseAccessibilityService : AccessibilityService() {
+open class PauseAccessibilityService : AccessibilityService() {
 
   private val mainHandler = Handler(Looper.getMainLooper())
   private var windowManager: WindowManager? = null
@@ -58,12 +62,15 @@ class PauseAccessibilityService : AccessibilityService() {
   private var audioThread: Thread? = null
   private var callWatchRunnable: Runnable? = null
   private var routeWatchRunnable: Runnable? = null
+  private var overlayWatchRunnable: Runnable? = null
+  private var lastOverlayCallState: String? = null
   private var lastEmittedRoute: String? = null
 
   override fun onServiceConnected() {
     super.onServiceConnected()
     activeInstance = this
-    clearChunkCache(applicationContext)
+    if (!OverlayCallSession.hasSessions()) clearChunkCache(applicationContext)
+    startOverlayWatcher()
     if (pendingArmOnConnect) {
       pendingArmOnConnect = false
       beginArmedSession()
@@ -80,6 +87,7 @@ class PauseAccessibilityService : AccessibilityService() {
 
   override fun onUnbind(intent: Intent?): Boolean {
     stopArmedSession(reason = "service_unbound")
+    stopOverlayWatcher()
     if (activeInstance === this) {
       activeInstance = null
     }
@@ -88,7 +96,8 @@ class PauseAccessibilityService : AccessibilityService() {
 
   override fun onDestroy() {
     stopArmedSession(reason = "service_destroyed")
-    clearChunkCache(applicationContext)
+    stopOverlayWatcher()
+    if (!OverlayCallSession.hasSessions()) clearChunkCache(applicationContext)
     if (activeInstance === this) {
       activeInstance = null
     }
@@ -101,14 +110,12 @@ class PauseAccessibilityService : AccessibilityService() {
       return false
     }
 
+    if (captureArmed) return true
     captureArmed = true
     sawCallActiveDuringArm = isVoiceCallActive(applicationContext)
 
     mainHandler.post {
-      showOrUpdateOverlay(
-        label = if (sawCallActiveDuringArm) "Pause • Listening" else "Pause • Ready",
-        tier = "safe"
-      )
+      showOrUpdateOverlay(if (sawCallActiveDuringArm) "Pause • Listening" else "Pause • Ready", "safe")
     }
 
     if (sawCallActiveDuringArm) {
@@ -158,7 +165,7 @@ class PauseAccessibilityService : AccessibilityService() {
           sawCallActiveDuringArm = true
           showOrUpdateOverlay("Pause • Listening", "safe")
           startAudioRecordLoop()
-        } else if (!callNowActive && sawCallActiveDuringArm && recordingActive) {
+        } else if (!callNowActive && sawCallActiveDuringArm) {
           // Stop capture automatically when the voice call ends.
           stopArmedSession(reason = "call_ended")
           return
@@ -183,6 +190,8 @@ class PauseAccessibilityService : AccessibilityService() {
         val route = detectAudioRoute(applicationContext)
         if (route != lastEmittedRoute) {
           lastEmittedRoute = route
+          OverlayCallSession.send("route", route)
+          CallOverlayManager.onRouteChanged(route)
           PauseAudioModule.dispatchRouteChange(route)
         }
       }
@@ -202,6 +211,34 @@ class PauseAccessibilityService : AccessibilityService() {
   private fun stopRouteWatcher() {
     routeWatchRunnable?.let { mainHandler.removeCallbacks(it) }
     routeWatchRunnable = null
+  }
+
+  /**
+   * Keeps the floating call card in sync with the telephony call state even when
+   * the React app is closed. The CallScreeningService handles the incoming-call
+   * fast path; this watcher covers answered/ended transitions and the case where
+   * screening is not available on the device.
+   */
+  private fun startOverlayWatcher() {
+    stopOverlayWatcher()
+    val watcher = object : Runnable {
+      override fun run() {
+        val current = CallOverlayManager.getCallState(applicationContext)
+        if (current != lastOverlayCallState) {
+          lastOverlayCallState = current
+          CallOverlayManager.onCallStateChanged(applicationContext, current)
+        }
+        mainHandler.postDelayed(this, OVERLAY_POLL_INTERVAL_MS)
+      }
+    }
+    overlayWatchRunnable = watcher
+    mainHandler.postDelayed(watcher, OVERLAY_POLL_INTERVAL_MS)
+  }
+
+  private fun stopOverlayWatcher() {
+    overlayWatchRunnable?.let { mainHandler.removeCallbacks(it) }
+    overlayWatchRunnable = null
+    lastOverlayCallState = null
   }
 
   private fun startAudioRecordLoop() {
@@ -274,6 +311,13 @@ class PauseAccessibilityService : AccessibilityService() {
         var levelSamplesCount = 0
         var levelSumSq = 0.0
 
+        val fftRing = DoubleArray(FFT_SIZE)
+        var fftRingIdx = 0
+        var bandSamplesCount = 0
+        val fftRe = DoubleArray(FFT_SIZE)
+        val fftIm = DoubleArray(FFT_SIZE)
+        val smoothedBands = DoubleArray(SPEECH_BAND_COUNT)
+
         while (recordingActive && captureArmed) {
           val shortsRead = recorder.read(pcmBuffer, 0, pcmBuffer.size)
           if (shortsRead < 0) {
@@ -295,13 +339,16 @@ class PauseAccessibilityService : AccessibilityService() {
             byteScratch[byteIdx++] = ((s ushr 8) and 0xFF).toByte()
             val d = s.toDouble()
             levelSumSq += d * d
+            fftRing[fftRingIdx] = d / 32768.0
+            fftRingIdx = (fftRingIdx + 1) and (FFT_SIZE - 1)
           }
           levelSamplesCount += shortsRead
+          bandSamplesCount += shortsRead
 
           currentStream.write(byteScratch, 0, byteIdx)
           currentDataBytes += byteIdx
 
-          // Emit RMS dB audio level roughly every 200 ms.
+          // Emit RMS dB audio level roughly every 100 ms (10 Hz) for the orb.
           if (levelSamplesCount >= LEVEL_EMIT_SHORTS) {
             val rms = sqrt(levelSumSq / levelSamplesCount.toDouble())
             val db = if (rms <= 0.5) {
@@ -314,8 +361,15 @@ class PauseAccessibilityService : AccessibilityService() {
             levelSumSq = 0.0
           }
 
-          // Flush and emit a 5-second WAV chunk to JS.
-          if (currentDataBytes >= CHUNK_TARGET_PCM_BYTES) {
+          // Emit 16 speech frequency bands at ~15 Hz for per-ring orb motion.
+          if (bandSamplesCount >= BAND_EMIT_SHORTS) {
+            computeSpeechBands16(fftRing, fftRingIdx, fftRe, fftIm, smoothedBands)
+            PauseAudioModule.dispatchBands(smoothedBands.toList())
+            bandSamplesCount = 0
+          }
+
+          val packetSize = if (OverlayCallSession.activeId != null) SAMPLE_RATE_HZ else CHUNK_TARGET_PCM_BYTES
+          if (currentDataBytes >= packetSize) {
             finalizeWavFile(currentFile, currentStream, currentDataBytes)
             PauseAudioModule.dispatchChunk(currentFile.absolutePath)
 
@@ -548,7 +602,7 @@ class PauseAccessibilityService : AccessibilityService() {
     ).apply {
       gravity = Gravity.TOP or Gravity.END
       x = dp(context, 16)
-      y = dp(context, 86)
+      y = dp(context, 32)
     }
 
     var startX = 0
@@ -644,11 +698,12 @@ class PauseAccessibilityService : AccessibilityService() {
     private const val SAMPLE_RATE_HZ = 16000
     private const val FRAME_SHORTS = 1600 // 100ms at 16kHz
     private const val FRAME_BYTES = FRAME_SHORTS * 2
-    private const val LEVEL_EMIT_SHORTS = 3200 // ~200ms RMS level cadence
+    private const val LEVEL_EMIT_SHORTS = 1600 // ~100ms RMS level cadence
     private const val CHUNK_TARGET_PCM_BYTES = SAMPLE_RATE_HZ * 2 * 5 // 5 seconds (160,000 bytes)
     private const val MIN_TRAILING_CHUNK_BYTES = SAMPLE_RATE_HZ * 2 * 8 / 10 // 0.8 seconds
     private const val CALL_POLL_INTERVAL_MS = 350L
     private const val ROUTE_POLL_INTERVAL_MS = 2000L
+    private const val OVERLAY_POLL_INTERVAL_MS = 700L
 
     fun detectAudioRoute(context: Context): String {
       val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return "earpiece"
@@ -724,11 +779,13 @@ class PauseAccessibilityService : AccessibilityService() {
       return false
     }
 
+    const val ACCESSIBILITY_SERVICE_CLASS = "com.tavish.pause.audio.PauseAccessibilityService"
+
     fun isServiceEnabled(context: Context): Boolean {
       if (activeInstance != null) return true
 
       val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
-      val target = ComponentName(context, PauseAccessibilityService::class.java)
+      val target = ComponentName(context.packageName, ACCESSIBILITY_SERVICE_CLASS)
       val expectedFull = target.flattenToString()
       val expectedShort = target.flattenToShortString()
 
@@ -797,7 +854,11 @@ class PauseAccessibilityService : AccessibilityService() {
       val svc = activeInstance ?: return false
       if (!svc.captureArmed) return false
       svc.mainHandler.post {
-        svc.showOrUpdateOverlay(label, tier)
+        // The richer CallOverlayManager card is updated separately via updateCallOverlay().
+        // Only fall back to the small accessibility pill when that card is not visible.
+        if (!CallOverlayManager.isVisible()) {
+          svc.showOrUpdateOverlay(label, tier)
+        }
       }
       return true
     }
@@ -832,6 +893,100 @@ class PauseAccessibilityService : AccessibilityService() {
         if (f.exists()) f.delete() else true
       } catch (_: Exception) {
         false
+      }
+    }
+
+    private const val FFT_SIZE = 256
+    private const val SPEECH_BAND_COUNT = 16
+    private const val BAND_EMIT_SHORTS = 1067 // ~15 Hz at 16 kHz
+
+    private val HANN_WINDOW = DoubleArray(FFT_SIZE) { i ->
+      0.5 * (1.0 - cos((2.0 * PI * i) / (FFT_SIZE - 1)))
+    }
+
+    private val BAND_BIN_STARTS = IntArray(SPEECH_BAND_COUNT) { b ->
+      val hzPerBin = 16000.0 / FFT_SIZE
+      val f0 = 80.0 * (4000.0 / 80.0).pow(b.toDouble() / SPEECH_BAND_COUNT)
+      (f0 / hzPerBin).toInt().coerceIn(1, FFT_SIZE / 2 - 1)
+    }
+
+    private val BAND_BIN_ENDS = IntArray(SPEECH_BAND_COUNT) { b ->
+      val hzPerBin = 16000.0 / FFT_SIZE
+      val f1 = 80.0 * (4000.0 / 80.0).pow((b + 1).toDouble() / SPEECH_BAND_COUNT)
+      (f1 / hzPerBin).toInt().coerceIn(BAND_BIN_STARTS[b], FFT_SIZE / 2 - 1)
+    }
+
+    private fun computeSpeechBands16(
+      ring: DoubleArray,
+      ringStart: Int,
+      re: DoubleArray,
+      im: DoubleArray,
+      out: DoubleArray
+    ) {
+      for (i in 0 until FFT_SIZE) {
+        val sample = ring[(ringStart + i) and (FFT_SIZE - 1)]
+        re[i] = sample * HANN_WINDOW[i]
+        im[i] = 0.0
+      }
+
+      // Bit-reversal permutation
+      var j = 0
+      for (i in 1 until FFT_SIZE) {
+        var bit = FFT_SIZE ushr 1
+        while ((j and bit) != 0) {
+          j = j xor bit
+          bit = bit ushr 1
+        }
+        j = j xor bit
+        if (i < j) {
+          val tr = re[i]; re[i] = re[j]; re[j] = tr
+          val ti = im[i]; im[i] = im[j]; im[j] = ti
+        }
+      }
+
+      // In-place Cooley-Tukey radix-2 FFT
+      var len = 2
+      while (len <= FFT_SIZE) {
+        val half = len ushr 1
+        val ang = -2.0 * PI / len
+        val wLenRe = cos(ang)
+        val wLenIm = sin(ang)
+        var i = 0
+        while (i < FFT_SIZE) {
+          var wRe = 1.0
+          var wIm = 0.0
+          for (k in 0 until half) {
+            val uRe = re[i + k]
+            val uIm = im[i + k]
+            val tRe = re[i + k + half] * wRe - im[i + k + half] * wIm
+            val tIm = re[i + k + half] * wIm + im[i + k + half] * wRe
+            re[i + k] = uRe + tRe
+            im[i + k] = uIm + tIm
+            re[i + k + half] = uRe - tRe
+            im[i + k + half] = uIm - tIm
+            val nextWRe = wRe * wLenRe - wIm * wLenIm
+            wIm = wRe * wLenIm + wIm * wLenRe
+            wRe = nextWRe
+          }
+          i += len
+        }
+        len = len shl 1
+      }
+
+      for (b in 0 until SPEECH_BAND_COUNT) {
+        val start = BAND_BIN_STARTS[b]
+        val end = BAND_BIN_ENDS[b]
+        var sum = 0.0
+        var count = 0
+        for (bin in start..end) {
+          val mag = sqrt(re[bin] * re[bin] + im[bin] * im[bin]) / (FFT_SIZE * 0.5)
+          sum += mag
+          count += 1
+        }
+        val raw = if (count > 0) ((sum / count) * 4.5).coerceIn(0.0, 1.0) else 0.0
+        val prev = out[b]
+        val alpha = if (raw > prev) 0.35 else 0.14
+        out[b] = prev + (raw - prev) * alpha
       }
     }
   }

@@ -12,6 +12,25 @@ export type OfflineTranscriptionResult = {
   modelLang: string;
 };
 
+export type CallOverlayAction =
+  | 'protect'
+  | 'ignore'
+  | 'speaker'
+  | 'safe'
+  | 'report'
+  | 'hangup_guide'
+  | 'family'
+  | 'details'
+  | 'dismissed';
+
+export type CallOverlayRiskTier = 'safe' | 'yellow' | 'red';
+
+export type LastIncomingCallInfo = {
+  number: string;
+  isKnown: boolean;
+  timestamp: number;
+};
+
 export type EventSubscription = {
   remove: () => void;
 };
@@ -21,6 +40,10 @@ export function isPauseAudioAvailable(): boolean {
 }
 
 export function isServiceEnabled(): boolean {
+  return false;
+}
+
+export function isAccessibilityEnabled(): boolean {
   return false;
 }
 
@@ -98,6 +121,10 @@ export function onLevel(_listener: (db: number) => void): EventSubscription | nu
   return null;
 }
 
+export function onBands(_listener: (bands: number[]) => void): EventSubscription | null {
+  return null;
+}
+
 export function onError(_listener: (message: string) => void): EventSubscription | null {
   return null;
 }
@@ -113,5 +140,84 @@ export function onUnknownIncomingCall(
 }
 
 export function onRouteChange(_listener: (route: AudioRoute) => void): EventSubscription | null {
+  return null;
+}
+
+export function configureCallOverlay(_options: {
+  enabled: boolean;
+  unknownOnly: boolean;
+  autoExpand: boolean;
+  simpleMode: boolean;
+  language: 'hi' | 'en';
+  safeNumbers: string[];
+  vibrationEnabled: boolean;
+  autoListen: boolean;
+}): boolean {
+  return false;
+}
+
+export function showCallOverlay(_options: {
+  callerLabel: string;
+  callerNumber: string;
+  riskScore: number;
+  tier: CallOverlayRiskTier;
+  scamTypeLabel: string;
+  topReason: string;
+  route: AudioRoute;
+  expanded: boolean;
+}): boolean {
+  return false;
+}
+
+export function updateCallOverlay(_options: {
+  riskScore: number;
+  tier: CallOverlayRiskTier;
+  scamTypeLabel: string;
+  topReason: string;
+  route: AudioRoute;
+}): boolean {
+  return false;
+}
+
+export function showCallOverlaySummary(
+  _riskScore: number,
+  _tier: CallOverlayRiskTier
+): boolean {
+  return false;
+}
+
+export function hideCallOverlay(): void {}
+
+export function dismissCallOverlay(): void {}
+
+export function activeOverlaySession(): string { return ''; }
+
+export function isCallOverlayVisible(): boolean {
+  return false;
+}
+
+export function canDrawCallOverlays(): boolean {
+  return false;
+}
+
+export function openCallOverlaySettings(): boolean {
+  return false;
+}
+
+export function setSpeakerphoneOn(_on: boolean): boolean {
+  return false;
+}
+
+export function getTelephonyCallState(): string {
+  return 'idle';
+}
+
+export function getLastIncomingCallInfo(): LastIncomingCallInfo {
+  return { number: '', isKnown: false, timestamp: 0 };
+}
+
+export function onCallOverlayAction(
+  _listener: (action: CallOverlayAction) => void
+): EventSubscription | null {
   return null;
 }

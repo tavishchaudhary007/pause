@@ -14,8 +14,35 @@ export type OfflineTranscriptionResult = {
   modelLang: string;
 };
 
+export type CallOverlayAction =
+  | 'protect'
+  | 'ignore'
+  | 'speaker'
+  | 'safe'
+  | 'report'
+  | 'hangup_guide'
+  | 'family'
+  | 'details'
+  | 'dismissed';
+
+export type CallOverlayRiskTier = 'safe' | 'yellow' | 'red';
+
+export type LastIncomingCallInfo = {
+  number: string;
+  isKnown: boolean;
+  timestamp: number;
+};
+
+type CaptureEvent = { kind: string; value: string };
+type StreamingResult = { available: boolean; text?: string; final?: boolean };
+
 type PauseAudioNativeModule = {
+  nextOverlayEvent: (id: string) => Promise<CaptureEvent>;
+  decodeOverlayAudio: (id: string, path: string, lang: string) => Promise<StreamingResult>;
+  releaseOverlaySession: (id: string) => void;
+  activeOverlaySession: () => string;
   isServiceEnabled?: () => boolean;
+  isAccessibilityEnabled?: () => boolean;
   openAccessibilitySettings?: () => boolean;
   openAppInfoSettings?: () => boolean;
   startCapture?: () => boolean;
@@ -35,19 +62,75 @@ type PauseAudioNativeModule = {
     wavPath: string,
     preferredLang: string
   ) => Promise<OfflineTranscriptionResult>;
+  configureCallOverlay?: (
+    enabled: boolean,
+    unknownOnly: boolean,
+    autoExpand: boolean,
+    simpleMode: boolean,
+    language: string,
+    safeNumbersCsv: string,
+    vibrationEnabled: boolean,
+    autoListen: boolean
+  ) => boolean;
+  showCallOverlay?: (
+    callerLabel: string,
+    callerNumber: string,
+    riskScore: number,
+    tier: CallOverlayRiskTier,
+    scamTypeLabel: string,
+    topReason: string,
+    route: AudioRoute,
+    expanded: boolean
+  ) => boolean;
+  updateCallOverlay?: (
+    riskScore: number,
+    tier: CallOverlayRiskTier,
+    scamTypeLabel: string,
+    topReason: string,
+    route: AudioRoute
+  ) => boolean;
+  showCallOverlaySummary?: (riskScore: number, tier: CallOverlayRiskTier, id: string) => boolean;
+  hideCallOverlay?: () => void;
+  dismissCallOverlay?: () => void;
+  isCallOverlayVisible?: () => boolean;
+  canDrawCallOverlays?: () => boolean;
+  openCallOverlaySettings?: () => boolean;
+  setSpeakerphoneOn?: (on: boolean) => boolean;
+  getTelephonyCallState?: () => string;
+  getLastIncomingCallInfo?: () => LastIncomingCallInfo;
   addListener?: (
     eventName:
       | 'onChunk'
       | 'onLevel'
+      | 'onBands'
       | 'onError'
       | 'onCaptureStopped'
       | 'onUnknownIncomingCall'
-      | 'onRouteChange',
+      | 'onRouteChange'
+      | 'onCallOverlayAction',
     listener: (payload: never) => void
   ) => EventSubscription;
 };
 
 const NativePauseAudio = requireOptionalNativeModule<PauseAudioNativeModule>('PauseAudio');
+
+export function activeOverlaySession(): string {
+  return NativePauseAudio?.activeOverlaySession?.() ?? '';
+}
+
+export function nextOverlayEvent(id: string): Promise<CaptureEvent> {
+  if (!NativePauseAudio) throw new Error('PauseAudio is unavailable');
+  return NativePauseAudio.nextOverlayEvent(id);
+}
+
+export function decodeOverlayAudio(id: string, path: string, lang: string): Promise<StreamingResult> {
+  if (!NativePauseAudio) throw new Error('PauseAudio is unavailable');
+  return NativePauseAudio.decodeOverlayAudio(id, path, lang);
+}
+
+export function releaseOverlaySession(id: string): void {
+  NativePauseAudio?.releaseOverlaySession(id);
+}
 
 export function isPauseAudioAvailable(): boolean {
   return NativePauseAudio != null;
@@ -56,6 +139,11 @@ export function isPauseAudioAvailable(): boolean {
 export function isServiceEnabled(): boolean {
   if (typeof NativePauseAudio?.isServiceEnabled !== 'function') return false;
   return NativePauseAudio.isServiceEnabled();
+}
+
+export function isAccessibilityEnabled(): boolean {
+  if (typeof NativePauseAudio?.isAccessibilityEnabled !== 'function') return isServiceEnabled();
+  return NativePauseAudio.isAccessibilityEnabled();
 }
 
 export function openAccessibilitySettings(): boolean {
@@ -162,8 +250,123 @@ export async function transcribeChunkOffline(
   }
 }
 
-export function onChunk(listener: (path: string) => void): EventSubscription | null {
-  if (typeof NativePauseAudio?.addListener !== 'function') return null;
+export function configureCallOverlay(options: {
+  enabled: boolean;
+  unknownOnly: boolean;
+  autoExpand: boolean;
+  simpleMode: boolean;
+  language: 'hi' | 'en';
+  safeNumbers: string[];
+  vibrationEnabled: boolean;
+  autoListen: boolean;
+}): boolean {
+  if (typeof NativePauseAudio?.configureCallOverlay !== 'function') return false;
+  return NativePauseAudio.configureCallOverlay(
+    options.enabled,
+    options.unknownOnly,
+    options.autoExpand,
+    options.simpleMode,
+    options.language,
+    options.safeNumbers.join(','),
+    options.vibrationEnabled,
+    options.autoListen
+  );
+}
+
+export function showCallOverlay(options: {
+  callerLabel: string;
+  callerNumber: string;
+  riskScore: number;
+  tier: CallOverlayRiskTier;
+  scamTypeLabel: string;
+  topReason: string;
+  route: AudioRoute;
+  expanded: boolean;
+}): boolean {
+  if (typeof NativePauseAudio?.showCallOverlay !== 'function') return false;
+  return NativePauseAudio.showCallOverlay(
+    options.callerLabel,
+    options.callerNumber,
+    options.riskScore,
+    options.tier,
+    options.scamTypeLabel,
+    options.topReason,
+    options.route,
+    options.expanded
+  );
+}
+
+export function updateCallOverlay(options: {
+  riskScore: number;
+  tier: CallOverlayRiskTier;
+  scamTypeLabel: string;
+  topReason: string;
+  route: AudioRoute;
+}): boolean {
+  if (typeof NativePauseAudio?.updateCallOverlay !== 'function') return false;
+  return NativePauseAudio.updateCallOverlay(
+    options.riskScore,
+    options.tier,
+    options.scamTypeLabel,
+    options.topReason,
+    options.route
+  );
+}
+
+export function showCallOverlaySummary(
+  riskScore: number,
+  tier: CallOverlayRiskTier,
+  id: string
+): boolean {
+  if (typeof NativePauseAudio?.showCallOverlaySummary !== 'function') return false;
+  return NativePauseAudio.showCallOverlaySummary(riskScore, tier, id);
+}
+
+export function hideCallOverlay(): void {
+  if (typeof NativePauseAudio?.hideCallOverlay === 'function') {
+    NativePauseAudio.hideCallOverlay();
+  }
+}
+
+export function dismissCallOverlay(): void {
+  if (typeof NativePauseAudio?.dismissCallOverlay === 'function') {
+    NativePauseAudio.dismissCallOverlay();
+  }
+}
+
+export function isCallOverlayVisible(): boolean {
+  if (typeof NativePauseAudio?.isCallOverlayVisible !== 'function') return false;
+  return NativePauseAudio.isCallOverlayVisible();
+}
+
+export function canDrawCallOverlays(): boolean {
+  if (typeof NativePauseAudio?.canDrawCallOverlays !== 'function') return false;
+  return NativePauseAudio.canDrawCallOverlays();
+}
+
+export function openCallOverlaySettings(): boolean {
+  if (typeof NativePauseAudio?.openCallOverlaySettings !== 'function') return false;
+  return NativePauseAudio.openCallOverlaySettings();
+}
+
+export function setSpeakerphoneOn(on: boolean): boolean {
+  if (typeof NativePauseAudio?.setSpeakerphoneOn !== 'function') return false;
+  return NativePauseAudio.setSpeakerphoneOn(on);
+}
+
+export function getTelephonyCallState(): string {
+  if (typeof NativePauseAudio?.getTelephonyCallState !== 'function') return 'idle';
+  return NativePauseAudio.getTelephonyCallState();
+}
+
+export function getLastIncomingCallInfo(): LastIncomingCallInfo {
+  if (typeof NativePauseAudio?.getLastIncomingCallInfo !== 'function') {
+    return { number: '', isKnown: false, timestamp: 0 };
+  }
+  return NativePauseAudio.getLastIncomingCallInfo();
+}
+
+export function onChunk(listener: (path: string) => void): EventSubscription | null {  if (typeof NativePauseAudio?.addListener !== 'function') return null;
   return NativePauseAudio.addListener('onChunk', ((payload: { path?: string }) => {
     if (payload?.path) {
       listener(payload.path);
@@ -176,6 +379,15 @@ export function onLevel(listener: (db: number) => void): EventSubscription | nul
   return NativePauseAudio.addListener('onLevel', ((payload: { db?: number }) => {
     if (typeof payload?.db === 'number' && Number.isFinite(payload.db)) {
       listener(payload.db);
+    }
+  }) as (payload: never) => void);
+}
+
+export function onBands(listener: (bands: number[]) => void): EventSubscription | null {
+  if (typeof NativePauseAudio?.addListener !== 'function') return null;
+  return NativePauseAudio.addListener('onBands', ((payload: { bands?: unknown }) => {
+    if (Array.isArray(payload?.bands)) {
+      listener(payload.bands.map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)));
     }
   }) as (payload: never) => void);
 }
@@ -224,4 +436,31 @@ export function onRouteChange(listener: (route: AudioRoute) => void): EventSubsc
       listener(r);
     }
   }) as (payload: never) => void);
+}
+
+const OVERLAY_ACTIONS: CallOverlayAction[] = [
+  'protect',
+  'ignore',
+  'speaker',
+  'safe',
+  'report',
+  'hangup_guide',
+  'family',
+  'details',
+  'dismissed',
+];
+
+export function onCallOverlayAction(
+  listener: (action: CallOverlayAction) => void
+): EventSubscription | null {
+  if (typeof NativePauseAudio?.addListener !== 'function') return null;
+  return NativePauseAudio.addListener(
+    'onCallOverlayAction',
+    ((payload: { action?: string }) => {
+      const action = payload?.action as CallOverlayAction | undefined;
+      if (action && OVERLAY_ACTIONS.includes(action)) {
+        listener(action);
+      }
+    }) as (payload: never) => void
+  );
 }

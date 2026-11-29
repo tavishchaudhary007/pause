@@ -34,23 +34,63 @@ class PauseAudioModule : Module() {
     Events(
       "onChunk",
       "onLevel",
+      "onBands",
       "onError",
       "onCaptureStopped",
       "onUnknownIncomingCall",
-      "onRouteChange"
+      "onRouteChange",
+      "onCallOverlayAction"
     )
 
     OnCreate {
       activeModuleRef = WeakReference(this@PauseAudioModule)
       appContext.reactContext?.let { ctx ->
         transcriber = VoskOfflineTranscriber(ctx)
-        PauseAccessibilityService.clearChunkCache(ctx)
+        if (!PauseAccessibilityService.isCapturing() && !OverlayCallSession.hasSessions()) PauseAccessibilityService.clearChunkCache(ctx)
       }
     }
+
+    AsyncFunction("nextOverlayEvent") { id: String, promise: Promise ->
+      OverlayCallSession.next(id, promise)
+    }
+
+    AsyncFunction("decodeOverlayAudio") { id: String, path: String, language: String, promise: Promise ->
+      val engine = getOrCreateTranscriber()
+      voskExecutor.execute {
+        try {
+          promise.resolve(engine?.stream(id, path, language) ?: mapOf("available" to false))
+        } catch (_: Exception) {
+          promise.resolve(mapOf("available" to false))
+        }
+      }
+    }
+
+    Function("releaseOverlaySession") { id: String ->
+      OverlayCallSession.release(id)
+      voskExecutor.execute { transcriber?.closeStream(id) }
+    }
+
+    Function("activeOverlaySession") { OverlayCallSession.activeId ?: "" }
 
     Function("isServiceEnabled") {
       val ctx = appContext.reactContext ?: return@Function false
       PauseAccessibilityService.isServiceEnabled(ctx)
+    }
+
+    Function("isAccessibilityEnabled") {
+      val ctx = appContext.reactContext ?: return@Function false
+      val enabled = Settings.Secure.getInt(
+        ctx.contentResolver,
+        Settings.Secure.ACCESSIBILITY_ENABLED,
+        0
+      ) == 1
+      if (!enabled) return@Function false
+      val component = "${ctx.packageName}/${PauseAccessibilityService.ACCESSIBILITY_SERVICE_CLASS}"
+      val services = Settings.Secure.getString(
+        ctx.contentResolver,
+        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+      ).orEmpty()
+      services.split(':').any { it.equals(component, ignoreCase = true) }
     }
 
     Function("openAccessibilitySettings") {
@@ -63,12 +103,15 @@ class PauseAudioModule : Module() {
 
     Function("startCapture") {
       val ctx = appContext.reactContext ?: return@Function false
+      if (OverlayCallSession.activeId != null) return@Function false
       PauseAccessibilityService.requestStartCapture(ctx)
     }
 
     Function("stopCapture") {
-      PauseAccessibilityService.requestStopCapture()
-      appContext.reactContext?.let { PauseAccessibilityService.clearChunkCache(it) }
+      if (!OverlayCallSession.hasSessions()) {
+        PauseAccessibilityService.requestStopCapture()
+        appContext.reactContext?.let { PauseAccessibilityService.clearChunkCache(it) }
+      }
     }
 
     Function("isCapturing") {
@@ -77,6 +120,114 @@ class PauseAudioModule : Module() {
 
     Function("updateOverlayStatus") { label: String, tier: String ->
       PauseAccessibilityService.updateOverlayStatus(label, tier)
+    }
+
+    Function("configureCallOverlay") {
+      enabled: Boolean,
+      unknownOnly: Boolean,
+      autoExpand: Boolean,
+      simpleMode: Boolean,
+      language: String,
+      safeNumbersCsv: String,
+      vibrationEnabled: Boolean,
+      autoListen: Boolean ->
+      val ctx = appContext.reactContext ?: return@Function false
+      CallOverlayManager.configure(
+        ctx,
+        enabled,
+        unknownOnly,
+        autoExpand,
+        simpleMode,
+        language,
+        safeNumbersCsv,
+        vibrationEnabled,
+        autoListen
+      )
+      true
+    }
+
+    Function("showCallOverlay") {
+      callerLabel: String,
+      callerNumber: String,
+      riskScore: Int,
+      tier: String,
+      scamTypeLabel: String,
+      topReason: String,
+      route: String,
+      expanded: Boolean ->
+      val ctx = appContext.reactContext ?: return@Function false
+      if (!CallOverlayManager.canDrawOverlays(ctx)) return@Function false
+      CallOverlayManager.showListening(
+        ctx,
+        callerLabel,
+        callerNumber,
+        riskScore,
+        tier,
+        scamTypeLabel,
+        topReason,
+        route,
+        expanded
+      )
+      true
+    }
+
+    Function("updateCallOverlay") {
+      riskScore: Int,
+      tier: String,
+      scamTypeLabel: String,
+      topReason: String,
+      route: String ->
+      val ctx = appContext.reactContext ?: return@Function false
+      mainHandler.post { CallOverlayManager.update(ctx, riskScore, tier, scamTypeLabel, topReason, route) }
+      true
+    }
+
+    Function("showCallOverlaySummary") { riskScore: Int, tier: String, id: String ->
+      val ctx = appContext.reactContext ?: return@Function false
+      if (!CallOverlayManager.canDrawOverlays(ctx)) return@Function false
+      mainHandler.post { CallOverlayManager.showSummary(ctx, riskScore, tier, id) }
+      true
+    }
+
+    Function("hideCallOverlay") {
+      val ctx = appContext.reactContext ?: return@Function Unit
+      CallOverlayManager.hide(ctx)
+    }
+
+    Function("dismissCallOverlay") {
+      val ctx = appContext.reactContext ?: return@Function Unit
+      CallOverlayManager.dismissForThisCall(ctx)
+    }
+
+    Function("isCallOverlayVisible") {
+      CallOverlayManager.isVisible()
+    }
+
+    Function("canDrawCallOverlays") {
+      val ctx = appContext.reactContext ?: return@Function false
+      CallOverlayManager.canDrawOverlays(ctx)
+    }
+
+    Function("openCallOverlaySettings") {
+      openSettingsScreen(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, includePackage = true)
+    }
+
+    Function("setSpeakerphoneOn") { on: Boolean ->
+      val ctx = appContext.reactContext ?: return@Function false
+      CallOverlayManager.setSpeakerphoneOn(ctx, on)
+    }
+
+    Function("getTelephonyCallState") {
+      val ctx = appContext.reactContext ?: return@Function "idle"
+      CallOverlayManager.getCallState(ctx)
+    }
+
+    Function("getLastIncomingCallInfo") {
+      mapOf(
+        "number" to PauseCallScreeningService.lastIncomingNumber,
+        "isKnown" to PauseCallScreeningService.lastIncomingWasKnown,
+        "timestamp" to PauseCallScreeningService.lastIncomingAt.toDouble()
+      )
     }
 
     Function("deleteChunkFile") { path: String ->
@@ -219,11 +370,14 @@ class PauseAudioModule : Module() {
       } catch (_: Exception) {
       }
       callStreamTts = null
-      PauseAccessibilityService.requestStopCapture()
-      appContext.reactContext?.let { PauseAccessibilityService.clearChunkCache(it) }
-      transcriber?.release()
+      if (!OverlayCallSession.hasSessions()) {
+        PauseAccessibilityService.requestStopCapture()
+        appContext.reactContext?.let { PauseAccessibilityService.clearChunkCache(it) }
+      }
+      val closingTranscriber = transcriber
       transcriber = null
-      voskExecutor.shutdownNow()
+      voskExecutor.execute { closingTranscriber?.release() }
+      voskExecutor.shutdown()
       if (activeModuleRef?.get() === this@PauseAudioModule) {
         activeModuleRef = null
       }
@@ -307,18 +461,34 @@ class PauseAudioModule : Module() {
 
   private fun openSettingsScreen(action: String, includePackage: Boolean): Boolean {
     val ctx = appContext.reactContext ?: return false
-    return try {
-      val intent = Intent(action).apply {
+    val intents = mutableListOf<Intent>()
+    intents.add(
+      Intent(action).apply {
         if (includePackage) {
           data = Uri.parse("package:${ctx.packageName}")
         }
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       }
-      ctx.startActivity(intent)
-      true
-    } catch (_: Exception) {
-      false
+    )
+    // Some OEMs hide the package-scoped page; retry with the generic one.
+    if (action == Settings.ACTION_MANAGE_OVERLAY_PERMISSION) {
+      intents.add(Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
     }
+
+    for (intent in intents) {
+      try {
+        val activity = appContext.currentActivity
+        if (activity != null && !activity.isFinishing) {
+          activity.startActivity(intent)
+        } else {
+          ctx.startActivity(intent)
+        }
+        return true
+      } catch (_: Exception) {
+        // Try the next fallback.
+      }
+    }
+    return false
   }
 
   private fun emitEvent(name: String, body: Map<String, Any>) {
@@ -331,12 +501,13 @@ class PauseAudioModule : Module() {
 
   companion object {
     private const val REQUEST_CALL_SCREENING_CODE = 4291
-    private var activeModuleRef: WeakReference<PauseAudioModule>? = null
+    @Volatile private var activeModuleRef: WeakReference<PauseAudioModule>? = null
 
     @Volatile
     private var lastDispatchedRoute: String? = null
 
     fun dispatchChunk(path: String) {
+      if (OverlayCallSession.send("chunk", path)) return
       activeModuleRef?.get()?.emitEvent("onChunk", mapOf("path" to path))
     }
 
@@ -344,11 +515,17 @@ class PauseAudioModule : Module() {
       activeModuleRef?.get()?.emitEvent("onLevel", mapOf("db" to db))
     }
 
+    fun dispatchBands(bands: List<Double>) {
+      activeModuleRef?.get()?.emitEvent("onBands", mapOf("bands" to bands))
+    }
+
     fun dispatchError(message: String) {
+      if (OverlayCallSession.send("error", message)) return
       activeModuleRef?.get()?.emitEvent("onError", mapOf("message" to message))
     }
 
     fun dispatchCaptureStopped(reason: String) {
+      if (OverlayCallSession.send("end", reason)) return
       lastDispatchedRoute = null
       activeModuleRef?.get()?.emitEvent("onCaptureStopped", mapOf("reason" to reason))
     }
@@ -363,6 +540,14 @@ class PauseAudioModule : Module() {
       activeModuleRef?.get()?.emitEvent(
         "onUnknownIncomingCall",
         mapOf("phoneNumber" to phoneNumber, "timestamp" to System.currentTimeMillis().toDouble())
+      )
+    }
+
+    fun dispatchOverlayAction(action: String) {
+      if (OverlayCallSession.send(action)) return
+      activeModuleRef?.get()?.emitEvent(
+        "onCallOverlayAction",
+        mapOf("action" to action, "timestamp" to System.currentTimeMillis().toDouble())
       )
     }
   }
