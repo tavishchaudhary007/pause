@@ -1,5 +1,5 @@
 import * as Haptics from 'expo-haptics';
-import { Vibration } from 'react-native';
+import { Platform, Vibration } from 'react-native';
 
 /**
  * Light tactile confirmation on routine button taps and navigation controls.
@@ -7,6 +7,22 @@ import { Vibration } from 'react-native';
 export function triggerLightHaptic(): void {
   try {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  } catch {
+    // Non-fatal on devices/simulators without a haptic motor.
+  }
+}
+
+/**
+ * Two quick light taps used to confirm that listening has stopped.
+ */
+export function triggerDoubleLightHaptic(): void {
+  try {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setTimeout(() => {
+      try {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      } catch {}
+    }, Platform.OS === 'web' ? 90 : 110);
   } catch {
     // Non-fatal on devices/simulators without a haptic motor.
   }

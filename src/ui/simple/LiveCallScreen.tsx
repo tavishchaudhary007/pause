@@ -2,6 +2,7 @@ import React from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { AiOfflineBanner } from '../../components/AiOfflineBanner';
 import { FlaggedTranscriptText } from '../../components/FlaggedTranscriptText';
+import { ListeningOrb } from '../../components/ListeningOrb';
 import {
   AnimatedDangerSurface,
   BreathingDot,
@@ -12,7 +13,7 @@ import {
 import { RedHangupArrow } from '../../components/RedHangupArrow';
 import { WebVoiceFallbackBar } from '../../components/WebVoiceFallbackBar';
 import { usePause } from '../../hooks/usePause';
-import { SCAM_TYPE_LABELS } from '../../i18n/strings';
+import { SCAM_TYPE_LABELS, getListeningHint } from '../../i18n/strings';
 import { triggerLightHaptic } from '../../services/haptics';
 import { getRiskVisual, usePauseTheme } from '../../theme/pauseTheme';
 import { useSystemInsets } from '../../theme/useSystemInsets';
@@ -29,6 +30,9 @@ export function LiveCallScreen() {
     lastWarningText,
     riskFrozen,
     micBlockedDuringCall,
+    listeningState,
+    listeningLevel,
+    navigate,
     sttFallbackBanner,
     isOneSidedMode,
     accessibilityEnabled,
@@ -85,6 +89,14 @@ export function LiveCallScreen() {
               mutedColor={colors.muted}
               size={10}
             />
+            {listeningState !== 'idle' && (
+              <ListeningOrb
+                state={listeningState}
+                level={listeningLevel}
+                language={settings.language}
+                size="badge"
+              />
+            )}
             <Text style={[styles.caption, { color: colors.ink }, font('medium', settings.language)]}>
               {liveSession?.mode === 'simulate'
                 ? isHi
@@ -196,13 +208,33 @@ export function LiveCallScreen() {
           </Pressable>
         )}
 
-        {micBlockedDuringCall && (
+        {(micBlockedDuringCall || listeningState === 'cantHear') && (
           <View style={[styles.noticeRow, { borderColor: colors.ink, borderLeftColor: colors.danger }]}>
             <Text style={[styles.noticeText, { color: colors.ink }, font('body', settings.language)]}>
-              {isHi
-                ? 'यह फ़ोन कॉल में माइक रोक रहा है। दूसरे फ़ोन पर Pause पास रखें।'
-                : 'This phone blocks mic during calls. Place a second phone running Pause near the speaker.'}
+              {micBlockedDuringCall
+                ? isHi
+                  ? 'यह फ़ोन कॉल में माइक रोक रहा है। दूसरे फ़ोन पर Pause पास रखें।'
+                  : 'This phone blocks mic during calls. Place a second phone running Pause near the speaker.'
+                : getListeningHint('cantHear', settings.language)}
             </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                triggerLightHaptic();
+                navigate('mic_test');
+              }}
+              style={[styles.micTestLink, { borderColor: colors.ink, borderRadius: radius.pill }]}
+            >
+              <Text
+                style={[
+                  styles.micTestLinkText,
+                  { color: colors.ink },
+                  font('semibold', settings.language),
+                ]}
+              >
+                {isHi ? 'माइक जांचें' : 'Run mic test'}
+              </Text>
+            </Pressable>
           </View>
         )}
 
@@ -438,6 +470,14 @@ const styles = StyleSheet.create({
     padding: 14,
   },
   noticeText: { fontSize: 20, lineHeight: 28 },
+  micTestLink: {
+    alignSelf: 'flex-start',
+    borderWidth: 1.5,
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    marginTop: 10,
+  },
+  micTestLinkText: { fontSize: 18, lineHeight: 24 },
   pauseNote: {
     borderWidth: 1,
     borderLeftWidth: 4,

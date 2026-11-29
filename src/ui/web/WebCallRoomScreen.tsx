@@ -11,6 +11,7 @@ import {
 import { ArrowLeft, Copy, PhoneCall, PhoneOff, Radio, Send } from 'lucide-react-native';
 import { AiOfflineBanner } from '../../components/AiOfflineBanner';
 import { FlaggedTranscriptText } from '../../components/FlaggedTranscriptText';
+import { ListeningOrb } from '../../components/ListeningOrb';
 import {
   AnimatedDangerSurface,
   BreathingDot,
@@ -19,7 +20,7 @@ import {
 } from '../../components/Motion';
 import { usePause } from '../../hooks/usePause';
 import { useWebDetectionSession } from '../../hooks/useWebDetectionSession';
-import { SCAM_TYPE_LABELS } from '../../i18n/strings';
+import { SCAM_TYPE_LABELS, getListeningHint } from '../../i18n/strings';
 import { triggerLightHaptic } from '../../services/haptics';
 import { navigateWebPath } from '../../services/webRoute';
 import { getRiskVisual, usePauseTheme } from '../../theme/pauseTheme';
@@ -37,6 +38,9 @@ export function WebCallRoomScreen() {
     goBack,
     triggerAiKeyNotSetBanner,
     finalizeExternalSession,
+    listeningState,
+    listeningLevel,
+    publishWebListening,
   } = usePause();
 
   const { colors, spacing, radius, font } = usePauseTheme();
@@ -122,6 +126,8 @@ export function WebCallRoomScreen() {
     reasons,
     lastWarningText,
     sttMode,
+    listeningState: webListeningState,
+    listeningLevel: webListeningLevel,
     submitTypedPhrase,
   } = useWebDetectionSession({
     active: role === 'host' && connected,
@@ -133,6 +139,17 @@ export function WebCallRoomScreen() {
     onAiKeyNotSet: triggerAiKeyNotSetBanner,
     onKaatDoVoiceCommand: () => handleKaatDoRef.current(),
   });
+
+  useEffect(() => {
+    publishWebListening({
+      state: role === 'host' ? webListeningState : 'idle',
+      level: role === 'host' ? webListeningLevel : 0,
+    });
+  }, [publishWebListening, role, webListeningLevel, webListeningState]);
+
+  useEffect(() => {
+    return () => publishWebListening({ state: 'idle', level: 0 });
+  }, [publishWebListening]);
 
   const buildPeerConnection = useCallback((ws: WebSocket, code: string) => {
     const pc = new RTCPeerConnection(ICE_SERVERS);
@@ -376,6 +393,14 @@ export function WebCallRoomScreen() {
                 <Text style={[styles.eyebrow, { color: colors.muted }, font('medium', 'en')]}>
                   /call · WEBRTC ROOM ({sttMode})
                 </Text>
+                {role === 'host' && listeningState !== 'idle' && (
+                  <ListeningOrb
+                    state={listeningState}
+                    level={listeningLevel}
+                    language={settings.language}
+                    size="badge"
+                  />
+                )}
               </View>
             </View>
             <Text style={[styles.title, { color: colors.ink }, font('serif', 'en')]}>
@@ -499,6 +524,12 @@ export function WebCallRoomScreen() {
         {/* Host Detection HUD */}
         {role === 'host' && (
           <>
+            {listeningState === 'cantHear' ? (
+              <Text style={{ color: colors.muted, fontSize: 13, lineHeight: 19 }}>
+                {getListeningHint('cantHear', 'en')}
+              </Text>
+            ) : null}
+
             <View style={[styles.meterCard, { borderColor: colors.hairline }]}>
               <View style={styles.scoreRow}>
                 <Text style={[styles.scoreNum, { color: colors.ink }, font('digits', 'en')]}>

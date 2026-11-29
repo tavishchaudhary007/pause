@@ -3,6 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-
 import { ArrowLeft, ClipboardPaste } from 'lucide-react-native';
 import * as Clipboard from 'expo-clipboard';
 import { AiOfflineBanner } from '../../components/AiOfflineBanner';
+import { ListeningOrb } from '../../components/ListeningOrb';
 import { FadeRiseView, RiskMeterBar } from '../../components/Motion';
 import { usePause } from '../../hooks/usePause';
 import { SCAM_TYPE_LABELS } from '../../i18n/strings';
@@ -12,7 +13,15 @@ import { getRiskVisual, usePauseTheme } from '../../theme/pauseTheme';
 import { useSystemInsets } from '../../theme/useSystemInsets';
 
 export function SmsCheckScreen() {
-  const { settings, smsAnalysis, analyzeSmsText, navigate, goBack } = usePause();
+  const {
+    settings,
+    smsAnalysis,
+    analyzeSmsText,
+    navigate,
+    goBack,
+    listeningState,
+    listeningLevel,
+  } = usePause();
   const [inputText, setInputText] = useState(smsAnalysis?.text ?? '');
   const { colors, spacing, radius, font } = usePauseTheme();
   const insets = useSystemInsets();
@@ -69,6 +78,17 @@ export function SmsCheckScreen() {
           {isHi ? 'SMS जांचें' : 'Check SMS'}
         </Text>
       </FadeRiseView>
+
+      {listeningState !== 'idle' && (
+        <View style={styles.listeningRow}>
+          <ListeningOrb
+            state={listeningState}
+            level={listeningLevel}
+            language={settings.language}
+            size="compact"
+          />
+        </View>
+      )}
 
       <AiOfflineBanner />
 
@@ -172,6 +192,7 @@ const styles = StyleSheet.create({
     lineHeight: 54,
     letterSpacing: -0.5,
   },
+  listeningRow: { alignItems: 'flex-start', paddingVertical: 4 },
   textArea: {
     borderWidth: 1.5,
     padding: 18,

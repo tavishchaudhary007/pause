@@ -1,4 +1,4 @@
-import type { AppLanguage, ScamType } from '../types/pause';
+import type { AppLanguage, ListeningState, ScamType } from '../types/pause';
 
 export const NEUTRAL_LABELS = {
   familyMember: {
@@ -320,6 +320,57 @@ export const VOICE_PROMPTS = {
 
 export function getPrompts(lang: AppLanguage) {
   return VOICE_PROMPTS[lang];
+}
+
+/**
+ * Visible listening labels. Hindi stays gender-neutral (respectful plural),
+ * and these are always shown with the orb so motion is never the only cue.
+ */
+export const LISTENING_LABELS: Record<ListeningState, { hi: string; en: string }> = {
+  idle: { hi: 'रुका हुआ', en: 'Paused' },
+  starting: { hi: 'माइक खुल रहा है…', en: 'Starting mic…' },
+  listening: { hi: 'सुन रहे हैं…', en: 'Listening…' },
+  hearing: { hi: 'आवाज़ आ रही है', en: 'Hearing you' },
+  processing: { hi: 'समझ रहे हैं…', en: 'Processing…' },
+  cantHear: { hi: 'आवाज़ नहीं आ रही', en: "Can't hear you" },
+  error: { hi: 'माइक नहीं चल रहा', en: "Mic isn't working" },
+};
+
+export const LISTENING_HINTS = {
+  cantHear: {
+    hi: 'फ़ोन थोड़ा पास लाइए और स्पीकर ऑन रखें।',
+    en: 'Move the phone a little closer, and keep it on speaker.',
+  },
+  error: {
+    hi: 'माइक की अनुमति जांचें और फिर कोशिश करें।',
+    en: 'Check microphone permission, then try again.',
+  },
+  retry: {
+    hi: 'फिर कोशिश करें',
+    en: 'Try again',
+  },
+} as const;
+
+/** Short spoken cue played after the start tone in Simple mode. */
+export const LISTENING_START_SPEECH: Record<AppLanguage, string> = {
+  hi: 'Main sun raha hoon. Boliye.',
+  en: "I'm listening.",
+};
+
+/** Spoken once when Pause cannot hear anything in Simple mode outside a call. */
+export const LISTENING_CANT_HEAR_SPEECH: Record<AppLanguage, string> = {
+  hi: 'Aawaz nahi aa rahi. Phone thoda paas laiye.',
+  en: "I can't hear you. Move the phone a little closer.",
+};
+
+export function getListeningLabel(state: ListeningState, lang: AppLanguage): string {
+  return LISTENING_LABELS[state][lang];
+}
+
+export function getListeningHint(state: ListeningState, lang: AppLanguage): string | null {
+  if (state === 'cantHear') return LISTENING_HINTS.cantHear[lang];
+  if (state === 'error') return LISTENING_HINTS.error[lang];
+  return null;
 }
 
 export function maskPhoneNumber(phone: string): string {

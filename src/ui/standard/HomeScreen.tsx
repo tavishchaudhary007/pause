@@ -4,6 +4,7 @@ import { ChevronRight, Mic, Users, X } from 'lucide-react-native';
 import { AiOfflineBanner } from '../../components/AiOfflineBanner';
 import { CalmSwitch } from '../../components/CalmSwitch';
 import { BreathingDot, FadeRiseView } from '../../components/Motion';
+import { ListeningOrb } from '../../components/ListeningOrb';
 import { WebVoiceFallbackBar } from '../../components/WebVoiceFallbackBar';
 import { usePause } from '../../hooks/usePause';
 import { triggerLightHaptic } from '../../services/haptics';
@@ -18,6 +19,8 @@ export function HomeScreen() {
     weeklyStats,
     isOnline,
     isListeningMic,
+    listeningState,
+    listeningLevel,
     toggleHomeMic,
     liveSession,
     startRealGuardCall,
@@ -25,7 +28,7 @@ export function HomeScreen() {
     demoCalls,
     pendingAlertCount,
     accessibilityEnabled,
-    setAccessibilitySetupOpen,
+    openAccessibilitySettings,
   } = usePause();
 
   const { colors, spacing, radius, font } = usePauseTheme();
@@ -85,12 +88,7 @@ export function HomeScreen() {
       )}
 
       {Platform.OS === 'android' && !accessibilityEnabled && (
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => {
-            triggerLightHaptic();
-            setAccessibilitySetupOpen(true);
-          }}
+        <View
           style={[
             styles.noticeRow,
             {
@@ -102,10 +100,22 @@ export function HomeScreen() {
         >
           <Text style={[styles.noticeText, { color: colors.ink }, font('medium', settings.language)]}>
             {isHi
-              ? 'कॉल के दौरान सुनने के लिए Accessibility बंद है — चालू करने के लिए टैप करें।'
-              : 'Call audio Accessibility is off — tap to set up (Installed apps > Pause > On).'}
+              ? 'कॉल सुरक्षा बंद है — Pause कॉल के दौरान सुन नहीं पा रहा।'
+              : 'Call protection is off — Pause cannot listen during calls.'}
           </Text>
-        </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              void openAccessibilitySettings();
+            }}
+            style={[styles.enableButton, { borderColor: colors.ink, borderRadius: radius.pill }]}
+          >
+            <Text style={[styles.enableButtonText, { color: colors.ink }, font('semibold', settings.language)]}>
+              {isHi ? 'कॉल सुरक्षा चालू करें' : 'Enable call protection'}
+            </Text>
+          </Pressable>
+        </View>
       )}
 
       {liveSession ? (
@@ -328,6 +338,17 @@ export function HomeScreen() {
             <CalmSwitch value={isListeningMic} onValueChange={() => void toggleHomeMic()} />
           </View>
 
+          {listeningState !== 'idle' && (
+            <View style={styles.listeningRow}>
+              <ListeningOrb
+                state={listeningState}
+                level={listeningLevel}
+                language={settings.language}
+                size="compact"
+              />
+            </View>
+          )}
+
           <WebVoiceFallbackBar compact />
 
           <View style={[styles.rowHairline, { backgroundColor: colors.hairline }]} />
@@ -465,6 +486,17 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
   },
+  enableButton: {
+    alignSelf: 'flex-start',
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    marginTop: 10,
+  },
+  enableButtonText: {
+    fontSize: 14,
+    lineHeight: 20,
+  },
   heroBlock: {
     alignItems: 'flex-start',
     gap: 10,
@@ -570,6 +602,10 @@ const styles = StyleSheet.create({
   controlSub: {
     fontSize: 13,
     lineHeight: 18.2,
+  },
+  listeningRow: {
+    paddingVertical: 10,
+    alignItems: 'flex-start',
   },
   rowHairline: {
     height: 1,

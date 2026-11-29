@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ArrowLeft, Phone, Volume2 } from 'lucide-react-native';
 import { IdentitySetupCard } from '../../components/IdentitySetupCard';
+import { ListeningOrb } from '../../components/ListeningOrb';
 import { FadeRiseView } from '../../components/Motion';
 import { usePause } from '../../hooks/usePause';
 import { getPrompts, SCAM_TYPE_LABELS, t } from '../../i18n/strings';
@@ -28,6 +29,8 @@ export function FamilyModeScreen() {
     sendFallbackSms,
     navigate,
     goBack,
+    listeningState,
+    listeningLevel,
   } = usePause();
 
   const { colors, spacing, radius, font } = usePauseTheme();
@@ -107,6 +110,17 @@ export function FamilyModeScreen() {
           {isHi ? 'परिवार सुरक्षा' : 'Family Help'}
         </Text>
       </FadeRiseView>
+
+      {listeningState !== 'idle' && (
+        <View style={styles.listeningRow}>
+          <ListeningOrb
+            state={listeningState}
+            level={listeningLevel}
+            language={settings.language}
+            size="compact"
+          />
+        </View>
+      )}
 
       <Pressable
         accessibilityRole="button"
@@ -341,6 +355,7 @@ const styles = StyleSheet.create({
     lineHeight: 54,
     letterSpacing: -0.5,
   },
+  listeningRow: { alignItems: 'flex-start', paddingVertical: 4 },
   primaryPill: {
     flexDirection: 'row',
     alignItems: 'center',

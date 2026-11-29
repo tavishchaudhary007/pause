@@ -12,10 +12,12 @@ import {
   X,
 } from 'lucide-react-native';
 import { AiOfflineBanner } from '../../components/AiOfflineBanner';
+import { ListeningOrb } from '../../components/ListeningOrb';
 import { BreathingDot, BreathingRing, FadeRiseView } from '../../components/Motion';
 import { WebVoiceFallbackBar } from '../../components/WebVoiceFallbackBar';
 import { Wordmark } from '../../components/Wordmark';
 import { APP_CONFIG } from '../../constants/app';
+import { LISTENING_HINTS, getListeningHint } from '../../i18n/strings';
 import { usePause } from '../../hooks/usePause';
 import { triggerLightHaptic } from '../../services/haptics';
 import { speakCalmly } from '../../services/speechService';
@@ -29,6 +31,9 @@ export function HomeScreen() {
     updateSettings,
     navigate,
     isListeningMic,
+    listeningState,
+    listeningLevel,
+    retryListening,
     toggleHomeMic,
     startRealGuardCall,
     startSimulatedCall,
@@ -38,7 +43,7 @@ export function HomeScreen() {
     pendingAlertCount,
     isOnline,
     accessibilityEnabled,
-    setAccessibilitySetupOpen,
+    openAccessibilitySettings,
   } = usePause();
 
   const { colors, spacing, radius, font } = usePauseTheme();
@@ -191,12 +196,7 @@ export function HomeScreen() {
       )}
 
       {Platform.OS === 'android' && !accessibilityEnabled && (
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => {
-            triggerLightHaptic();
-            setAccessibilitySetupOpen(true);
-          }}
+        <View
           style={[
             styles.noticeRow,
             {
@@ -208,10 +208,22 @@ export function HomeScreen() {
         >
           <Text style={[styles.noticeText, { color: colors.ink }, font('semibold', settings.language)]}>
             {isHi
-              ? 'कॉल के दौरान सुनने के लिए Accessibility चालू करें ›'
-              : 'Tap to enable Accessibility for call audio ›'}
+              ? 'कॉल सुरक्षा बंद है — Pause कॉल के दौरान सुन नहीं पा रहा।'
+              : 'Call protection is off — Pause cannot listen during calls.'}
           </Text>
-        </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              void openAccessibilitySettings();
+            }}
+            style={[styles.enableButton, { borderColor: colors.ink, borderRadius: radius.pill }]}
+          >
+            <Text style={[styles.enableButtonText, { color: colors.ink }, font('semibold', settings.language)]}>
+              {isHi ? 'कॉल सुरक्षा चालू करें' : 'Enable call protection'}
+            </Text>
+          </Pressable>
+        </View>
       )}
 
       {/* Huge Serif Status Hero */}
@@ -252,6 +264,48 @@ export function HomeScreen() {
       {/* One Giant Round Ink Mic Button with Soft Breathing Ring */}
       <FadeRiseView delayMs={60}>
         <View style={styles.micHeroRow}>
+          {listeningState !== 'idle' && (
+            <View style={styles.orbWrap}>
+              <ListeningOrb
+                state={listeningState}
+                level={listeningLevel}
+                language={settings.language}
+                size="large"
+              />
+              {getListeningHint(listeningState, settings.language) ? (
+                <Text
+                  style={[
+                    styles.orbHint,
+                    { color: colors.muted },
+                    font('body', settings.language),
+                  ]}
+                >
+                  {getListeningHint(listeningState, settings.language)}
+                </Text>
+              ) : null}
+              {listeningState === 'error' ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    triggerLightHaptic();
+                    void retryListening();
+                  }}
+                  style={[styles.orbRetry, { borderColor: colors.ink, borderRadius: radius.pill }]}
+                >
+                  <Text
+                    style={[
+                      styles.orbRetryText,
+                      { color: colors.ink },
+                      font('semibold', settings.language),
+                    ]}
+                  >
+                    {LISTENING_HINTS.retry[settings.language]}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          )}
+
           <BreathingRing active={isListeningMic} color={colors.ink} size={172}>
             <Pressable
               accessibilityRole="button"
@@ -494,6 +548,17 @@ const styles = StyleSheet.create({
     fontSize: 20,
     lineHeight: 28,
   },
+  enableButton: {
+    alignSelf: 'flex-start',
+    borderWidth: 1.5,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    marginTop: 10,
+  },
+  enableButtonText: {
+    fontSize: 17,
+    lineHeight: 24,
+  },
   heroBlock: {
     alignItems: 'flex-start',
     gap: 10,
@@ -514,6 +579,27 @@ const styles = StyleSheet.create({
   micHeroRow: {
     alignItems: 'flex-start',
     gap: 14,
+  },
+  orbWrap: {
+    alignSelf: 'stretch',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 4,
+  },
+  orbHint: {
+    fontSize: 18,
+    lineHeight: 25,
+    textAlign: 'center',
+    maxWidth: 320,
+  },
+  orbRetry: {
+    borderWidth: 1.5,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+  },
+  orbRetryText: {
+    fontSize: 18,
+    lineHeight: 24,
   },
   giantRoundMic: {
     width: 172,

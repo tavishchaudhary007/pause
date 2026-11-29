@@ -11,6 +11,7 @@ import {
 import { ArrowLeft, Mic, MicOff, PhoneOff, Send, ShieldAlert } from 'lucide-react-native';
 import { AiOfflineBanner } from '../../components/AiOfflineBanner';
 import { FlaggedTranscriptText } from '../../components/FlaggedTranscriptText';
+import { ListeningOrb } from '../../components/ListeningOrb';
 import {
   AnimatedDangerSurface,
   BreathingDot,
@@ -20,7 +21,7 @@ import {
 } from '../../components/Motion';
 import { usePause } from '../../hooks/usePause';
 import { useWebDetectionSession } from '../../hooks/useWebDetectionSession';
-import { SCAM_TYPE_LABELS } from '../../i18n/strings';
+import { SCAM_TYPE_LABELS, getListeningHint } from '../../i18n/strings';
 import { triggerLightHaptic } from '../../services/haptics';
 import { isWebSpeechRecognitionSupported } from '../../services/nativeAudioHooks';
 import { getRiskVisual, usePauseTheme } from '../../theme/pauseTheme';
@@ -42,6 +43,9 @@ export function LiveVoiceScreen() {
     goBack,
     triggerAiKeyNotSetBanner,
     finalizeExternalSession,
+    listeningState,
+    listeningLevel,
+    publishWebListening,
   } = usePause();
 
   const { colors, spacing, radius, font } = usePauseTheme();
@@ -88,6 +92,21 @@ export function LiveVoiceScreen() {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!sttConfigured) {
+        // Browser Web Speech opens its own microphone capture. Keeping a second
+        // live capture stream open here makes Chrome reject recognition with
+        // "audio-capture" / "not-allowed", so release the mic once the
+        // permission prompt has been granted.
+        stream.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch {}
+        });
+        micStreamRef.current = null;
+        setMicStream(null);
+        setMicActive(true);
+        return;
+      }
       micStreamRef.current = stream;
       setMicStream(stream);
       setMicActive(true);
@@ -96,7 +115,7 @@ export function LiveVoiceScreen() {
       setManualTypeOpen(true);
       setMicActive(true);
     }
-  }, []);
+  }, [sttConfigured]);
 
   useEffect(() => {
     startedAtRef.current = Date.now();
@@ -118,6 +137,8 @@ export function LiveVoiceScreen() {
     sttMode,
     sttStatusNote,
     listeningNow,
+    listeningState: webListeningState,
+    listeningLevel: webListeningLevel,
     submitTypedPhrase,
   } = useWebDetectionSession({
     active: micActive,
@@ -129,6 +150,14 @@ export function LiveVoiceScreen() {
     onAiKeyNotSet: triggerAiKeyNotSetBanner,
     onKaatDoVoiceCommand: () => handleKaatDoRef.current(),
   });
+
+  useEffect(() => {
+    publishWebListening({ state: webListeningState, level: webListeningLevel });
+  }, [publishWebListening, webListeningLevel, webListeningState]);
+
+  useEffect(() => {
+    return () => publishWebListening({ state: 'idle', level: 0 });
+  }, [publishWebListening]);
 
   const handleEndSession = useCallback(
     async (triggerAlert: boolean) => {
@@ -230,6 +259,14 @@ export function LiveVoiceScreen() {
               <Text style={[styles.eyebrow, { color: colors.muted }, font('medium', 'en')]}>
                 {engineLabel}
               </Text>
+              {listeningState !== 'idle' && (
+                <ListeningOrb
+                  state={listeningState}
+                  level={listeningLevel}
+                  language={settings.language}
+                  size="badge"
+                />
+              )}
             </View>
             <Text style={[styles.title, { color: colors.ink }, font('serif', settings.language)]}>
               Live voice test
@@ -250,6 +287,19 @@ export function LiveVoiceScreen() {
         </View>
 
         <AiOfflineBanner />
+
+        {listeningState === 'cantHear' ? (
+          <View
+            style={[
+              styles.noticeBox,
+              { backgroundColor: colors.surface, borderColor: colors.hairline, borderLeftColor: colors.muted },
+            ]}
+          >
+            <Text style={[styles.noticeText, { color: colors.ink }, font('body', 'en')]}>
+              {getListeningHint('cantHear', 'en')}
+            </Text>
+          </View>
+        ) : null}
 
         {sttStatusNote ? (
           <View
@@ -341,20 +391,20 @@ export function LiveVoiceScreen() {
             ]}
             onPress={() => {
               triggerLightHaptic();
-              if (micStream) {
+              if (micActive) {
                 stopMicTracks();
               } else {
                 void requestAndStartMic();
               }
             }}
           >
-            {micStream ? (
+            {micActive ? (
               <MicOff size={18} strokeWidth={1.5} color={colors.ink} />
             ) : (
               <Mic size={18} strokeWidth={1.5} color={colors.ink} />
             )}
             <Text style={[styles.outlinePillText, { color: colors.ink }, font('medium', 'en')]}>
-              {micStream ? 'Mute microphone' : 'Enable microphone'}
+              {micActive ? 'Mute microphone' : 'Enable microphone'}
             </Text>
           </Pressable>
         </View>

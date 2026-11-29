@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ADDRESS_AS_PRESETS } from '../constants/profileOptions';
+import { ListeningOrb } from './ListeningOrb';
 import { usePause } from '../hooks/usePause';
 import { t } from '../i18n/strings';
 import { triggerLightHaptic } from '../services/haptics';
@@ -12,7 +13,8 @@ type Props = {
 };
 
 export function IdentitySetupCard({ compact = false, onSaved }: Props) {
-  const { profile, updateProfile, settings, updateSettings, getDisplayName } = usePause();
+  const { profile, updateProfile, settings, updateSettings, getDisplayName, listeningState, listeningLevel } =
+    usePause();
   const { colors, radius, font } = usePauseTheme();
   const isHi = settings.language === 'hi';
 
@@ -76,6 +78,17 @@ export function IdentitySetupCard({ compact = false, onSaved }: Props) {
           ? `परिवार को जाने वाले अलर्ट में नाम दिखेगा: "${previewName}"`
           : `Family alerts will refer to: "${previewName}"`}
       </Text>
+
+      {listeningState !== 'idle' && (
+        <View style={styles.listeningRow}>
+          <ListeningOrb
+            state={listeningState}
+            level={listeningLevel}
+            language={settings.language}
+            size="compact"
+          />
+        </View>
+      )}
 
       <TextInput
         testID="profile-protected-name-input"
@@ -185,6 +198,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     fontSize: 15,
   },
+  listeningRow: { paddingVertical: 6, alignItems: 'flex-start' },
   chipGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { borderWidth: 1, paddingHorizontal: 12, paddingVertical: 7 },
   chipText: { fontSize: 13, lineHeight: 18 },
