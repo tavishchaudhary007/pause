@@ -14,6 +14,7 @@ const SETTINGS = {
   'org.gradle.jvmargs': '-Xmx4096m -XX:MaxMetaspaceSize=1024m',
   'org.gradle.parallel': 'false',
   'org.gradle.workers.max': '2',
+  'kotlin.daemon.jvmargs': '-Xmx2048m',
 };
 
 // EAS passes -Dorg.gradle.parallel=true in GRADLE_OPTS, which wins over

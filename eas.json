@@ -9,21 +9,24 @@
       "distribution": "internal",
       "env": { "CMAKE_BUILD_PARALLEL_LEVEL": "2" },
       "android": {
-        "buildType": "apk"
+        "buildType": "apk",
+        "gradleCommand": ":app:assembleDebug --max-workers=1"
       }
     },
     "preview": {
       "distribution": "internal",
       "env": { "CMAKE_BUILD_PARALLEL_LEVEL": "2" },
       "android": {
-        "buildType": "apk"
+        "buildType": "apk",
+        "gradleCommand": ":app:assembleRelease --max-workers=1"
       }
     },
     "production": {
       "autoIncrement": true,
       "env": { "CMAKE_BUILD_PARALLEL_LEVEL": "2" },
       "android": {
-        "buildType": "app-bundle"
+        "buildType": "app-bundle",
+        "gradleCommand": ":app:bundleRelease --max-workers=1"
       }
     }
   },
