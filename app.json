@@ -53,7 +53,8 @@
       "expo-audio",
       "expo-font",
       "expo-share-intent",
-      "./plugins/withPauseAccessibility"
+      "./plugins/withPauseAccessibility",
+      "./plugins/withGradleBuildTuning"
     ],
     "extra": {
       "eas": {

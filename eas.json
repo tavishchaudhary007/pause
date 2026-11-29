@@ -7,18 +7,21 @@
     "development": {
       "developmentClient": true,
       "distribution": "internal",
+      "env": { "CMAKE_BUILD_PARALLEL_LEVEL": "2" },
       "android": {
         "buildType": "apk"
       }
     },
     "preview": {
       "distribution": "internal",
+      "env": { "CMAKE_BUILD_PARALLEL_LEVEL": "2" },
       "android": {
         "buildType": "apk"
       }
     },
     "production": {
       "autoIncrement": true,
+      "env": { "CMAKE_BUILD_PARALLEL_LEVEL": "2" },
       "android": {
         "buildType": "app-bundle"
       }
