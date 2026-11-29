@@ -1,11 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import { computeRiskEvaluation, matchRulesInText } from '../engine/riskEngine';
+import {
+  LISTENING_LEVEL_TICK_MS,
+  createListeningSnapshot,
+  reduceListening,
+  type ListeningEvent,
+  type ListeningSnapshot,
+} from '../engine/listeningStateMachine';
 import { matchVoiceCommand, parseWakeWordStart } from '../engine/voiceCommands';
 import { STANDARD_ALERTS, getPrompts } from '../i18n/strings';
 import { analyzeWithWorkerWithStatus, transcribeBlobWithServerStt } from '../services/cloudApi';
 import { triggerDangerHaptic, triggerLightHaptic } from '../services/haptics';
 import { isWebSpeechRecognitionSupported } from '../services/nativeAudioHooks';
+import { startListeningLevel } from '../services/listeningLevel';
 import { speakCalmly } from '../services/speechService';
 import type { AppLanguage, LlmAnalysisResult, ScamType, TranscriptEntry } from '../types/pause';
 
@@ -75,6 +83,19 @@ export function useWebDetectionSession(params: Params) {
   });
   const [sttStatusNote, setSttStatusNote] = useState('');
   const [listeningNow, setListeningNow] = useState(false);
+  const [listeningSnapshot, setListeningSnapshot] = useState<ListeningSnapshot>(() =>
+    createListeningSnapshot()
+  );
+  const listeningSnapshotRef = useRef(listeningSnapshot);
+  listeningSnapshotRef.current = listeningSnapshot;
+
+  const dispatchListening = useCallback((event: ListeningEvent) => {
+    const previous = listeningSnapshotRef.current;
+    const next = reduceListening(previous, event);
+    if (next === previous) return;
+    listeningSnapshotRef.current = next;
+    setListeningSnapshot(next);
+  }, []);
 
   const entriesRef = useRef<TranscriptEntry[]>([]);
   const llmResultRef = useRef<LlmAnalysisResult | null>(null);
@@ -91,6 +112,37 @@ export function useWebDetectionSession(params: Params) {
   onAiKeyNotSetRef.current = onAiKeyNotSet;
   const onKaatDoRef = useRef(onKaatDoVoiceCommand);
   onKaatDoRef.current = onKaatDoVoiceCommand;
+
+  // Live level from the same MediaStream used for recognition / the WebRTC call.
+  useEffect(() => {
+    const hasCaptureSource = Boolean(stream) || isWebSpeechRecognitionSupported();
+    if (!active || !hasCaptureSource) {
+      dispatchListening({ type: 'stop', now: Date.now() });
+      return;
+    }
+
+    dispatchListening({ type: 'start', now: Date.now() });
+    dispatchListening({ type: 'mic_open', now: Date.now() });
+
+    const monitor = stream
+      ? startListeningLevel({
+          stream,
+          onLevel: (level) => {
+            dispatchListening({ type: 'level', level, now: Date.now() });
+          },
+        })
+      : { stop: () => {} };
+
+    const ticker = setInterval(() => {
+      dispatchListening({ type: 'tick', now: Date.now() });
+    }, LISTENING_LEVEL_TICK_MS);
+
+    return () => {
+      clearInterval(ticker);
+      monitor.stop();
+      dispatchListening({ type: 'stop', now: Date.now() });
+    };
+  }, [active, dispatchListening, stream]);
 
   const evaluateEntries = useCallback((nextEntries: TranscriptEntry[]) => {
     const evalResult = computeRiskEvaluation({
@@ -176,6 +228,10 @@ export function useWebDetectionSession(params: Params) {
       }
 
       setInterimTranscript('');
+      dispatchListening({ type: 'final_text', now: Date.now() });
+      setTimeout(() => {
+        dispatchListening({ type: 'processing_done', now: Date.now() });
+      }, 900);
       const matches = matchRulesInText(text);
       const entry: TranscriptEntry = {
         id: `lv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -196,7 +252,7 @@ export function useWebDetectionSession(params: Params) {
         void runRemoteAnalysisNow(next.map((e) => e.text).join(' '));
       }
     },
-    [evaluateEntries, runRemoteAnalysisNow]
+    [dispatchListening, evaluateEntries, runRemoteAnalysisNow]
   );
 
   const resetSessionState = useCallback(() => {
@@ -288,7 +344,16 @@ export function useWebDetectionSession(params: Params) {
             ) {
               setListeningNow(false);
               setSttMode('text_only');
-              setSttStatusNote('Microphone speech recognition unavailable — type phrases below.');
+              dispatchListening({
+                type: 'error',
+                message: errCode === 'audio-capture' ? 'Microphone is busy.' : 'Microphone unavailable.',
+                now: Date.now(),
+              });
+              setSttStatusNote(
+                errCode === 'audio-capture'
+                  ? 'Another app or tab is using the microphone — close it, then reload to retry.'
+                  : `Microphone speech recognition unavailable (${errCode || 'unknown'}) — type phrases below.`
+              );
             }
           };
 
@@ -394,7 +459,13 @@ export function useWebDetectionSession(params: Params) {
 
     if (sttConfigured && stream) {
       startSarvamLoop();
-    } else if (isWebSpeechRecognitionSupported() && stream) {
+    } else if (isWebSpeechRecognitionSupported()) {
+      // Show a one-time note so the user understands why Sarvam isn't active.
+      if (!sttConfigured) {
+        setSttStatusNote(
+          'Sarvam STT key not set on this server — using browser speech recognition (lower accuracy). Set SARVAM_API_KEY on the server for Sarvam saaras:v4.'
+        );
+      }
       startWebSpeech();
     } else {
       setSttMode('text_only');
@@ -415,7 +486,7 @@ export function useWebDetectionSession(params: Params) {
         recognition?.abort();
       } catch {}
     };
-  }, [active, processPhrase, speechLocale, stream, sttConfigured]);
+  }, [active, dispatchListening, processPhrase, speechLocale, stream, sttConfigured]);
 
   const submitTypedPhrase = useCallback(
     (text: string) => {
@@ -434,6 +505,8 @@ export function useWebDetectionSession(params: Params) {
     sttMode,
     sttStatusNote,
     listeningNow,
+    listeningState: listeningSnapshot.state,
+    listeningLevel: listeningSnapshot.level,
     submitTypedPhrase,
     resetSessionState,
   };

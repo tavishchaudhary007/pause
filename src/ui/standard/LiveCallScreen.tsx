@@ -12,6 +12,7 @@ import {
 import { X } from 'lucide-react-native';
 import { AiOfflineBanner } from '../../components/AiOfflineBanner';
 import { FlaggedTranscriptText } from '../../components/FlaggedTranscriptText';
+import { ListeningOrb } from '../../components/ListeningOrb';
 import {
   BreathingDot,
   FadeRiseView,
@@ -20,7 +21,7 @@ import {
 } from '../../components/Motion';
 import { WebVoiceFallbackBar } from '../../components/WebVoiceFallbackBar';
 import { usePause } from '../../hooks/usePause';
-import { SCAM_TYPE_LABELS, NEUTRAL_LABELS, t } from '../../i18n/strings';
+import { SCAM_TYPE_LABELS, NEUTRAL_LABELS, getListeningHint, t } from '../../i18n/strings';
 import { triggerLightHaptic } from '../../services/haptics';
 import { getRiskVisual, usePauseTheme } from '../../theme/pauseTheme';
 import { useSystemInsets } from '../../theme/useSystemInsets';
@@ -38,6 +39,9 @@ export function LiveCallScreen() {
     lastWarningText,
     riskFrozen,
     micBlockedDuringCall,
+    listeningState,
+    listeningLevel,
+    navigate,
     lowConfidenceWarning,
     sttFallbackBanner,
     isOneSidedMode,
@@ -158,13 +162,29 @@ export function LiveCallScreen() {
           </Text>
         </Pressable>
       )}
-      {micBlockedDuringCall && (
+      {(micBlockedDuringCall || listeningState === 'cantHear') && (
         <View style={[styles.bannerNote, { borderColor: colors.hairline, borderLeftColor: colors.danger }]}>
           <Text style={[styles.bannerText, { color: colors.ink }, font('body', settings.language)]}>
-            {isHi
-              ? 'यह फ़ोन कॉल के दौरान माइक ब्लॉक करता है — दूसरे फ़ोन पर Pause उपयोग करें।'
-              : 'This handset blocks mic access during calls. Use Pause on a second phone near the speaker.'}
+            {micBlockedDuringCall
+              ? isHi
+                ? 'यह फ़ोन कॉल के दौरान माइक ब्लॉक करता है — दूसरे फ़ोन पर Pause उपयोग करें।'
+                : 'This handset blocks mic access during calls. Use Pause on a second phone near the speaker.'
+              : getListeningHint('cantHear', settings.language)}
           </Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              triggerLightHaptic();
+              navigate('mic_test');
+            }}
+            style={[styles.micTestLink, { borderColor: colors.ink, borderRadius: radius.pill }]}
+          >
+            <Text
+              style={[styles.micTestLinkText, { color: colors.ink }, font('semibold', settings.language)]}
+            >
+              {isHi ? 'माइक जांचें' : 'Run mic test'}
+            </Text>
+          </Pressable>
         </View>
       )}
 
@@ -178,6 +198,14 @@ export function LiveCallScreen() {
               mutedColor={colors.muted}
               size={8}
             />
+            {listeningState !== 'idle' && (
+              <ListeningOrb
+                state={listeningState}
+                level={listeningLevel}
+                language={settings.language}
+                size="badge"
+              />
+            )}
             <Text style={[styles.modeCaption, { color: colors.muted }, font('medium', settings.language)]}>
               {liveSession?.mode === 'simulate'
                 ? isHi
@@ -767,9 +795,13 @@ export function LiveCallScreen() {
                 ? isHi
                   ? 'परिवार को अलर्ट भेज दिया गया।'
                   : 'Family alert sent.'
-                : isHi
-                  ? 'अलर्ट कतार में जोड़ा गया।'
-                  : 'Family alert queued locally.'
+                : res.status === 'disabled'
+                  ? isHi
+                    ? 'कोई परिवार सदस्य नहीं जोड़ा। Settings › Family में जाएं।'
+                    : 'No family member added yet — go to Settings › Family to add one.'
+                  : isHi
+                    ? 'अलर्ट कतार में जोड़ा गया।'
+                    : 'Family alert queued locally.'
             );
           });
         }}
@@ -785,6 +817,14 @@ const styles = StyleSheet.create({
     paddingBottom: 40,
     gap: 20,
   },
+  micTestLink: {
+    alignSelf: 'flex-start',
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    marginTop: 8,
+  },
+  micTestLinkText: { fontSize: 13, lineHeight: 18 },
   bannerNote: {
     borderWidth: 1,
     borderLeftWidth: 3,

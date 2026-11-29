@@ -10,6 +10,7 @@ import React, {
 import { AppState, BackHandler, Linking, Platform, Share } from 'react-native';
 import {
   triggerDangerHaptic,
+  triggerDoubleLightHaptic,
   triggerLightHaptic,
   vibratePattern,
 } from '../services/haptics';
@@ -61,6 +62,8 @@ import {
   type FuzzyCommandMatch,
 } from '../engine/voiceCommands';
 import {
+  LISTENING_CANT_HEAR_SPEECH,
+  LISTENING_START_SPEECH,
   NEUTRAL_LABELS,
   SCAM_TYPE_LABELS,
   STANDARD_ALERTS,
@@ -70,6 +73,16 @@ import {
   maskPhoneNumber,
   t,
 } from '../i18n/strings';
+import {
+  LISTENING_LEVEL_TICK_MS,
+  createListeningSnapshot,
+  planListeningCues,
+  reduceListening,
+  type ListeningEvent,
+  type ListeningSnapshot,
+} from '../engine/listeningStateMachine';
+import { startListeningLevel, type ListeningLevelHandle } from '../services/listeningLevel';
+import { playStartEarcon, playStopEarcon } from '../services/earcons';
 import {
   analyzeWithWorkerWithStatus,
   fetchFamilyAlertsFromWorker,
@@ -91,12 +104,19 @@ import {
 } from '../services/familyAlerts';
 import { requestAllPermissions, requestContactsPermissionOnly } from '../services/permissions';
 import {
+  activeOverlaySession,
+  configureCallOverlay,
+  openCallOverlaySettings,
   deleteChunkFile,
   ensureVoskModelsReady,
   getAudioRoute,
+  getLastIncomingCallInfo,
+  hideCallOverlay,
+  isCallOverlayVisible,
   isCallScreeningRoleAvailable,
   isCallScreeningRoleHeld,
   isServiceEnabled,
+  onCallOverlayAction,
   onCaptureStopped,
   onChunk,
   onError,
@@ -106,12 +126,15 @@ import {
   openAccessibilitySettings as openNativeAccessibilitySettings,
   openAppInfoSettings as openNativeAppInfoSettings,
   requestCallScreeningRole,
+  showCallOverlay,
+  showCallOverlaySummary,
   speakThroughCallStream,
   startCapture,
   startRouteMonitor,
   stopCapture,
   stopRouteMonitor,
   transcribeChunkOffline,
+  updateCallOverlay,
   updateOverlayStatus,
   type AudioRoute,
 } from '../../modules/pause-audio';
@@ -167,6 +190,8 @@ import type {
   AppScreen,
   AppSettings,
   CallSummary,
+  CantHearReason,
+  ListeningState,
   ContactRelation,
   DemoCallScript,
   FamilyAlertItem,
@@ -257,6 +282,13 @@ type PauseContextValue = {
   requestOverlayPermission: () => boolean;
 
   isListeningMic: boolean;
+  listeningState: ListeningState;
+  listeningLevel: number;
+  listeningError: string;
+  listeningCantHearReason: CantHearReason | null;
+  listeningLevelAvailable: boolean;
+  retryListening: () => Promise<void>;
+  publishWebListening: (snapshot: { state: ListeningState; level: number }) => void;
   isForegroundServiceRunning: boolean;
   callSnapshot: CallAudioSnapshot;
   liveSession: LiveCallSession | null;
@@ -298,8 +330,8 @@ type PauseContextValue = {
   callScreeningRoleAvailable: boolean;
   callScreeningRoleHeld: boolean;
   refreshSystemAccessStates: () => void;
-  openAccessibilitySettings: () => boolean;
-  openAppInfoSettings: () => boolean;
+  openAccessibilitySettings: () => Promise<boolean>;
+  openAppInfoSettings: () => Promise<boolean>;
   requestCallScreeningPermission: () => Promise<boolean>;
   showHangupArrow: boolean;
   waitingForRealCallEnd: boolean;
@@ -313,7 +345,7 @@ type PauseContextValue = {
   demoCalls: DemoCallScript[];
 
   toggleHomeMic: () => Promise<void>;
-  startRealGuardCall: (opts?: { silent?: boolean }) => Promise<void>;
+  startRealGuardCall: (opts?: { silent?: boolean; userInitiated?: boolean }) => Promise<void>;
   startSimulatedCall: (callId: string) => Promise<void>;
   endActiveCall: (byHangupAction?: boolean) => Promise<void>;
   markFalseAlarm: () => void;
@@ -371,6 +403,9 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   );
 
   const [isListeningMic, setIsListeningMic] = useState(false);
+  const [listeningSnapshot, setListeningSnapshot] = useState<ListeningSnapshot>(() =>
+    createListeningSnapshot()
+  );
   const [isForegroundServiceRunning, setIsForegroundServiceRunning] = useState(false);
   const [callSnapshot, setCallSnapshot] = useState<CallAudioSnapshot>(() => getCallAudioSnapshot());
   const [liveSession, setLiveSession] = useState<LiveCallSession | null>(null);
@@ -425,6 +460,12 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   const navStackRef = useRef<AppScreen[]>([]);
   const liveSessionRef = useRef(liveSession);
   liveSessionRef.current = liveSession;
+  const callSnapshotRef = useRef(callSnapshot);
+  callSnapshotRef.current = callSnapshot;
+  const listeningSnapshotRef = useRef(listeningSnapshot);
+  listeningSnapshotRef.current = listeningSnapshot;
+  const listeningLevelHandleRef = useRef<ListeningLevelHandle | null>(null);
+  const cantHearSpokenRef = useRef(false);
   const isForegroundRef = useRef(isForegroundServiceRunning);
   isForegroundRef.current = isForegroundServiceRunning;
   const entriesRef = useRef(entries);
@@ -577,6 +618,13 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     (mode: UiMode) => {
       void stopAllSpeech();
       updateSettings(getInitialModePatch(mode));
+      if (Platform.OS === 'android') {
+        setAccessibilitySetupOpen(true);
+        void requestAllPermissions(mode === 'simple' ? 'hi' : 'en', false).then(refresh => {
+          setOverlayPermissionGranted(canDrawOverlays());
+          updateSettings({ permissionsExplained: refresh.mic });
+        });
+      }
       navStackRef.current = [];
       setScreen('home');
       setStandardTab('home');
@@ -708,7 +756,34 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   }, [refreshSystemAccessStates]);
 
   const requestOverlayPermission = useCallback(() => {
-    return openOverlayPermissionSettings();
+    const ok = openCallOverlaySettings() || openOverlayPermissionSettings();
+    if (!ok && Platform.OS === 'android') {
+      Linking.sendIntent('android.settings.action.MANAGE_OVERLAY_PERMISSION').catch(() => {
+        void Linking.openSettings();
+      });
+      return true;
+    }
+    return ok;
+  }, []);
+
+  const openAccessibilitySettings = useCallback(async () => {
+    if (Platform.OS !== 'android') return false;
+    try {
+      await Linking.sendIntent('android.settings.ACCESSIBILITY_SETTINGS');
+      return true;
+    } catch {
+      return openNativeAccessibilitySettings();
+    }
+  }, []);
+
+  const openAppInfoSettings = useCallback(async () => {
+    if (Platform.OS !== 'android') return false;
+    try {
+      await Linking.openSettings();
+      return true;
+    } catch {
+      return openNativeAppInfoSettings();
+    }
   }, []);
 
   const clearSilenceTimer = useCallback(() => {
@@ -717,6 +792,120 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       silenceEscalationTimerRef.current = null;
     }
   }, []);
+
+  // ---- Listening feedback (shared by every screen) -------------------------
+  // True during any active call or speakerphone session: the caller would hear
+  // an earcon or spoken cue, so only haptics and the orb are allowed.
+  const isCallAudioActive = useCallback((): boolean => {
+    const snapshot = callSnapshotRef.current;
+    return (
+      Boolean(liveSessionRef.current) ||
+      snapshot.callState === 'offhook' ||
+      snapshot.audioMode === 'IN_CALL' ||
+      snapshot.audioMode === 'IN_COMMUNICATION'
+    );
+  }, []);
+
+  const stopListeningLevelMonitor = useCallback(() => {
+    try {
+      listeningLevelHandleRef.current?.stop();
+    } catch {}
+    listeningLevelHandleRef.current = null;
+  }, []);
+
+  const dispatchListeningRef = useRef<(event: ListeningEvent) => void>(() => {});
+
+  const handleCantHearTransition = useCallback(() => {
+    if (isCallAudioActive()) {
+      // Inside a call: never speak. Vibrate once and rely on the visible label.
+      try {
+        vibratePattern([0, 90, 70, 90]);
+      } catch {}
+      return;
+    }
+    const s = settingsRef.current;
+    if (s.uiMode === 'simple' && !cantHearSpokenRef.current) {
+      cantHearSpokenRef.current = true;
+      void speakCalmly(LISTENING_CANT_HEAR_SPEECH[s.language], s.language);
+    }
+  }, [isCallAudioActive]);
+
+  const dispatchListening = useCallback(
+    (event: ListeningEvent) => {
+      const previous = listeningSnapshotRef.current;
+      const next = reduceListening(previous, event);
+      if (next === previous) return;
+      listeningSnapshotRef.current = next;
+      setListeningSnapshot(next);
+      if (event.type === 'stop' || event.type === 'start') {
+        cantHearSpokenRef.current = false;
+      }
+      if (next.state === 'cantHear' && previous.state !== 'cantHear') {
+        handleCantHearTransition();
+      }
+    },
+    [handleCantHearTransition]
+  );
+  dispatchListeningRef.current = dispatchListening;
+
+  const startListeningLevelMonitor = useCallback(() => {
+    stopListeningLevelMonitor();
+    try {
+      listeningLevelHandleRef.current = startListeningLevel({
+        onLevel: (level) => {
+          dispatchListeningRef.current({ type: 'level', level, now: Date.now() });
+        },
+      });
+    } catch {
+      listeningLevelHandleRef.current = null;
+    }
+  }, [stopListeningLevelMonitor]);
+
+  const playStartListeningCues = useCallback(() => {
+    const s = settingsRef.current;
+    const plan = planListeningCues({
+      edge: 'start',
+      mode: s.uiMode,
+      callActive: isCallAudioActive(),
+      voiceWarningsEnabled: s.voiceWarningsEnabled,
+    });
+    if (plan.haptic === 'light') triggerLightHaptic();
+    if (plan.earcon === 'start') playStartEarcon();
+    if (plan.spokenCue) {
+      const line = LISTENING_START_SPEECH[s.language];
+      setTimeout(() => {
+        void speakCalmly(line, s.language);
+      }, 280);
+    }
+  }, [isCallAudioActive]);
+
+  const playStopListeningCues = useCallback(() => {
+    const s = settingsRef.current;
+    const plan = planListeningCues({
+      edge: 'stop',
+      mode: s.uiMode,
+      callActive: isCallAudioActive(),
+      voiceWarningsEnabled: s.voiceWarningsEnabled,
+    });
+    if (plan.haptic === 'double') triggerDoubleLightHaptic();
+    if (plan.earcon === 'stop') playStopEarcon();
+  }, [isCallAudioActive]);
+
+  useEffect(() => {
+    if (listeningSnapshot.state !== 'listening' && listeningSnapshot.state !== 'processing') {
+      return;
+    }
+    const timer = setInterval(() => {
+      dispatchListening({ type: 'tick', now: Date.now() });
+    }, LISTENING_LEVEL_TICK_MS);
+    return () => clearInterval(timer);
+  }, [dispatchListening, listeningSnapshot.state]);
+
+  useEffect(() => {
+    return () => {
+      stopListeningLevelMonitor();
+    };
+  }, [stopListeningLevelMonitor]);
 
   const syncLiveRiskIndicators = useCallback(
     (score: number, detectedType: ScamType, frozen: boolean) => {
@@ -751,9 +940,20 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
         updateForegroundListeningService(fgTitle, fgBody, score, tier);
       }
 
-      if (s.floatingBubbleEnabled && canDrawOverlays() && liveSessionRef.current) {
+      if (s.floatingBubbleEnabled && !isCallOverlayVisible() && canDrawOverlays() && liveSessionRef.current) {
         const bubbleText = `${tierLabel} ${score}`;
         showFloatingRiskBubble(score, bubbleText, tier);
+      }
+
+      // Keep the native Truecaller-style call card in sync with live risk.
+      if (liveSessionRef.current) {
+        updateCallOverlay({
+          riskScore: score,
+          tier,
+          scamTypeLabel: detectedType !== 'none' ? typeLabel : '',
+          topReason: reasonsRef.current[0] ?? '',
+          route: audioRouteRef.current,
+        });
       }
 
       if (accessibilityCaptureActiveRef.current && liveSessionRef.current) {
@@ -817,7 +1017,9 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     stopForegroundListeningService();
     setIsForegroundServiceRunning(false);
     hideFloatingRiskBubble();
-  }, [stopSarvamChunkLoop]);
+    stopListeningLevelMonitor();
+    dispatchListening({ type: 'stop', now: Date.now() });
+  }, [dispatchListening, stopListeningLevelMonitor, stopSarvamChunkLoop]);
 
   const ensureForegroundListeningService = useCallback(() => {
     const s = settingsRef.current;
@@ -839,6 +1041,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     const primaryLocale = s.language === 'hi' ? 'hi-IN' : 'en-IN';
     keepAsrAliveRef.current = true;
     setActiveSttEngine('on_device');
+    dispatchListening({ type: 'start', now: Date.now() });
 
     if (withForegroundService) {
       ensureForegroundListeningService();
@@ -873,11 +1076,11 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       ],
       volumeChangeEventOptions: {
         enabled: true,
-        intervalMillis: 200,
+        intervalMillis: 100,
       },
       androidIntentOptions,
     });
-  }, []);
+  }, [dispatchListening]);
 
   const runPermissionsVoiceOnboarding = useCallback(async () => {
     const s = settingsRef.current;
@@ -1170,6 +1373,14 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
 
       const nextSummaries = saveCallSummary(summary);
       setSummaries(nextSummaries);
+      if (Platform.OS === 'android') {
+        if (session.mode === 'real' && isCallOverlayVisible()) {
+          showCallOverlaySummary(finalRisk, getRiskTier(finalRisk), session.id);
+        } else {
+          hideCallOverlay();
+        }
+      }
+
       setActiveSummary(summary);
       setLiveSession(null);
       setShowHangupArrow(false);
@@ -1371,13 +1582,15 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     }
     setFamilyAlerts(loadFamilyAlerts());
 
-    if (!liveSessionRef.current && activeSummaryRef.current) {
-      const updated: CallSummary = { ...activeSummaryRef.current, familyAlertSent: true };
-      const nextList = saveCallSummary(updated);
-      setSummaries(nextList);
-      setActiveSummary(updated);
+    if (res.status !== 'disabled') {
+      if (!liveSessionRef.current && activeSummaryRef.current) {
+        const updated: CallSummary = { ...activeSummaryRef.current, familyAlertSent: true };
+        const nextList = saveCallSummary(updated);
+        setSummaries(nextList);
+        setActiveSummary(updated);
+      }
+      familyAlertSentForSessionRef.current = true;
     }
-    familyAlertSentForSessionRef.current = true;
     return res;
   }, []);
 
@@ -1619,6 +1832,8 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     sarvamActiveForCallRef.current = true;
     setActiveSttEngine('sarvam');
     setIsListeningMic(true);
+    dispatchListening({ type: 'mic_open', now: Date.now() });
+    startListeningLevelMonitor();
     ensureForegroundListeningService();
 
     try {
@@ -1680,9 +1895,11 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       }
     }
   }, [
+    dispatchListening,
     ensureForegroundListeningService,
     processSarvamAudioChunk,
     sleepSarvamChunk,
+    startListeningLevelMonitor,
     triggerSarvamFallbackToOnDevice,
   ]);
 
@@ -1795,6 +2012,8 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     accessibilityCaptureActiveRef.current = true;
     setAccessibilityCaptureActive(true);
     setIsListeningMic(true);
+    dispatchListening({ type: 'mic_open', now: Date.now() });
+    startListeningLevelMonitor();
     setActiveSttEngine(
       selectRealCallChunkEngine({
         isOnline: isOnlineRef.current,
@@ -1803,14 +2022,20 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     );
     void ensureVoskModelsReady();
     return true;
-  }, [ensureForegroundListeningService, stopSarvamChunkLoop]);
+  }, [
+    dispatchListening,
+    ensureForegroundListeningService,
+    startListeningLevelMonitor,
+    stopSarvamChunkLoop,
+  ]);
 
   const startRealGuardCall = useCallback(
-    async (opts?: { silent?: boolean }) => {
+    async (opts?: { silent?: boolean; userInitiated?: boolean }) => {
       const s = settingsRef.current;
       const lang = s.language;
       const prompts = getPrompts(lang);
       const isSimple = s.uiMode === 'simple';
+      if (Platform.OS === 'android' && activeOverlaySession()) return;
       const perms = await requestAllPermissions(lang, isSimple && !opts?.silent);
       if (!perms.mic) return;
 
@@ -1847,13 +2072,42 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       resetCallBuffers(session);
       audioRouteRef.current = initialRoute;
       setAudioRoute(initialRoute);
+      const lastIncoming = getLastIncomingCallInfo();
+      const recentlyKnownContact =
+        lastIncoming.isKnown &&
+        lastIncoming.timestamp > 0 &&
+        Date.now() - lastIncoming.timestamp < 120_000;
+      const showOverlayForCall =
+        s.showCallOverlay &&
+        isRealVoiceCall &&
+        (opts?.userInitiated !== false || (!isPhoneInSafeNumbers(lastIncoming.number, s.safeNumbers) &&
+          (!s.overlayOnlyUnknown || (lastIncoming.timestamp > 0 && !recentlyKnownContact))));
+      if (Platform.OS === 'android' && showOverlayForCall) {
+        showCallOverlay({
+          callerLabel: session.callerLabel,
+          callerNumber: session.callerNumber,
+          riskScore: 0,
+          tier: 'safe',
+          scamTypeLabel: '',
+          topReason: '',
+          route: initialRoute,
+          expanded: false,
+        });
+      }
       if (isRealVoiceCall) {
         startRouteMonitor();
       }
       updateSettings({ pauseEnabled: true });
       navigate('live_call');
 
-      if (!opts?.silent && (isSimple || s.voiceWarningsEnabled)) {
+      // Never speak a listening cue while a real call is live: the caller
+      // would hear it and a scammer would be tipped off. Outside a call the
+      // start tone + light tap confirm that the speaker monitor is live.
+      if (!isRealVoiceCall) {
+        triggerLightHaptic();
+        playStartEarcon();
+      }
+      if (!opts?.silent && !isRealVoiceCall && (isSimple || s.voiceWarningsEnabled)) {
         await speakCalmly(prompts.startListening, lang);
       }
 
@@ -2010,7 +2264,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case 'suno': {
-          await startRealGuardCall({ silent: !isSimple });
+          await startRealGuardCall({ silent: !isSimple, userInitiated: true });
           break;
         }
         case 'kaat_do': {
@@ -2359,6 +2613,8 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   // Speech recognition event hooks
   useSpeechRecognitionEvent('start', () => {
     setIsListeningMic(true);
+    dispatchListening({ type: 'mic_open', now: Date.now() });
+    startListeningLevelMonitor();
   });
 
   useSpeechRecognitionEvent('volumechange', (event) => {
@@ -2383,6 +2639,11 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       ) {
         micBlockedSpokenRef.current = true;
         setMicBlockedDuringCall(true);
+        dispatchListening({
+          type: 'cant_hear',
+          reason: 'hardware_silenced',
+          now: Date.now(),
+        });
         if (settingsRef.current.uiMode === 'simple') {
           const lang = settingsRef.current.language;
           void speakCalmly(getPrompts(lang).micBlocked, lang);
@@ -2454,6 +2715,11 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     setInterimTranscript('');
     if (!text) return;
 
+    dispatchListening({ type: 'final_text', now: Date.now() });
+    setTimeout(() => {
+      dispatchListening({ type: 'processing_done', now: Date.now() });
+    }, 900);
+
     const wake = parseWakeWordStart(text);
     const awaitingReply = dialogStateRef.current !== 'idle';
     const userCmd =
@@ -2505,6 +2771,11 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       ) {
         micBlockedSpokenRef.current = true;
         setMicBlockedDuringCall(true);
+        dispatchListening({
+          type: 'cant_hear',
+          reason: 'hardware_silenced',
+          now: Date.now(),
+        });
         if (settingsRef.current.uiMode === 'simple') {
           const lang = settingsRef.current.language;
           void speakCalmly(getPrompts(lang).micBlocked, lang);
@@ -2512,6 +2783,12 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       }
       keepAsrAliveRef.current = false;
       setIsListeningMic(false);
+      stopListeningLevelMonitor();
+      dispatchListening({
+        type: 'error',
+        message: event.message || event.error,
+        now: Date.now(),
+      });
     }
   });
 
@@ -2525,7 +2802,10 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
           } catch {}
         }
       }, 320);
+      return;
     }
+    stopListeningLevelMonitor();
+    dispatchListening({ type: 'stop', now: Date.now() });
   });
 
   const toggleHomeMic = useCallback(async () => {
@@ -2535,21 +2815,90 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     const isSimple = s.uiMode === 'simple';
 
     if (isListeningMic) {
+      playStopListeningCues();
       stopAsrLoop();
-      if (isSimple) {
+      if (isSimple && !isCallAudioActive()) {
         await speakCalmly(prompts.pausedListening, lang);
       }
       return;
     }
 
     const perms = await requestAllPermissions(lang, isSimple);
-    if (!perms.mic) return;
-    updateSettings({ pauseEnabled: true, permissionsExplained: true });
-    if (isSimple) {
-      playCommandChime();
+    if (!perms.mic) {
+      dispatchListening({
+        type: 'error',
+        message: 'Microphone permission denied.',
+        now: Date.now(),
+      });
+      return;
     }
+    updateSettings({ pauseEnabled: true, permissionsExplained: true });
+    playStartListeningCues();
     startAsrSession(false);
-  }, [isListeningMic, startAsrSession, stopAsrLoop, updateSettings]);
+  }, [
+    dispatchListening,
+    isCallAudioActive,
+    isListeningMic,
+    playStartListeningCues,
+    playStopListeningCues,
+    startAsrSession,
+    stopAsrLoop,
+    updateSettings,
+  ]);
+
+  const retryListening = useCallback(async () => {
+    const s = settingsRef.current;
+    stopAsrLoop();
+    dispatchListening({ type: 'stop', now: Date.now() });
+    const perms = await requestAllPermissions(s.language, s.uiMode === 'simple');
+    if (!perms.mic) {
+      dispatchListening({
+        type: 'error',
+        message: 'Microphone permission denied.',
+        now: Date.now(),
+      });
+      return;
+    }
+    updateSettings({ pauseEnabled: true, permissionsExplained: true });
+    playStartListeningCues();
+    startAsrSession(false);
+  }, [
+    dispatchListening,
+    playStartListeningCues,
+    startAsrSession,
+    stopAsrLoop,
+    updateSettings,
+  ]);
+
+  // Web pages own their own MediaStream; they publish the same machine state
+  // here so every screen reads one listening source.
+  const publishWebListening = useCallback(
+    (snapshot: { state: ListeningState; level: number }) => {
+      if (Platform.OS !== 'web') return;
+      const previous = listeningSnapshotRef.current;
+      const level = Math.min(
+        1,
+        Math.max(0, Number.isFinite(snapshot.level) ? snapshot.level : 0)
+      );
+      if (previous.state === snapshot.state && Math.abs(previous.level - level) < 0.015) {
+        return;
+      }
+      const now = Date.now();
+      const next: ListeningSnapshot = {
+        ...previous,
+        state: snapshot.state,
+        level,
+        stateSince: previous.state === snapshot.state ? previous.stateSince : now,
+        levelAvailable: snapshot.state !== 'idle',
+        cantHearReason:
+          snapshot.state === 'cantHear' ? previous.cantHearReason ?? 'silence' : null,
+        errorMessage: snapshot.state === 'error' ? previous.errorMessage : '',
+      };
+      listeningSnapshotRef.current = next;
+      setListeningSnapshot(next);
+    },
+    []
+  );
 
   // Every 10 seconds during an active call, send the last 30 seconds of transcript to the LLM Worker.
   useEffect(() => {
@@ -2613,11 +2962,102 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     refreshSystemAccessStates();
     const sub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
+        setSummaries(loadCallSummaries());
         refreshSystemAccessStates();
       }
     });
     return () => sub.remove();
   }, [refreshSystemAccessStates]);
+
+  useEffect(() => {
+    if (Platform.OS === 'android' && settings.showCallOverlay && accessibilityEnabled && overlayPermissionGranted) {
+      void ensureVoskModelsReady();
+    }
+  }, [settings.showCallOverlay, accessibilityEnabled, overlayPermissionGranted]);
+
+  // Keep the native floating call card configured with the current settings.
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const apply = () => {
+      configureCallOverlay({
+        enabled: settings.showCallOverlay,
+        unknownOnly: settings.overlayOnlyUnknown,
+        autoExpand: settings.overlayAutoExpandDanger,
+        simpleMode: settings.uiMode === 'simple',
+        language: settings.language,
+        safeNumbers: settings.safeNumbers.map((entry) => entry.phone),
+        vibrationEnabled: settings.vibrationEnabled,
+        autoListen: settings.pauseEnabled && !settings.familyModeActive && settings.uiMode === 'standard' && settings.autoListenUnknownCalls,
+      });
+    };
+    apply();
+
+  }, [
+    settings.showCallOverlay,
+    settings.overlayOnlyUnknown,
+    settings.autoListenUnknownCalls,
+    settings.pauseEnabled,
+    settings.familyModeActive,
+    settings.overlayAutoExpandDanger,
+    settings.uiMode,
+    settings.language,
+    settings.vibrationEnabled,
+    settings.safeNumbers,
+  ]);
+
+  // Actions tapped on the native call card (works while the app is backgrounded).
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = onCallOverlayAction((action) => {
+      switch (action) {
+        case 'protect':
+          if (!liveSessionRef.current) {
+            void startRealGuardCall({ silent: false, userInitiated: true });
+          }
+          break;
+        case 'speaker':
+          audioRouteRef.current = getAudioRoute();
+          setAudioRoute(audioRouteRef.current);
+          if (liveSessionRef.current) {
+            void recalculateAndWarn(entriesRef.current);
+          }
+          break;
+        case 'safe':
+          markFalseAlarm();
+          break;
+        case 'report':
+          void triggerReportFlow(true);
+          break;
+        case 'hangup_guide':
+          if (liveSessionRef.current) {
+            void endActiveCall(true);
+          } else {
+            setPendingNotificationIntent('hangup_guide');
+          }
+          break;
+        case 'family':
+          void sendManualFamilyAlert();
+          break;
+        case 'details':
+          hideCallOverlay();
+          navigate('after_call');
+          break;
+        case 'ignore':
+        case 'dismissed':
+        default:
+          break;
+      }
+    });
+    return () => sub?.remove();
+  }, [
+    endActiveCall,
+    markFalseAlarm,
+    navigate,
+    recalculateAndWarn,
+    sendManualFamilyAlert,
+    startRealGuardCall,
+    triggerReportFlow,
+  ]);
 
   // Native PauseAudio Accessibility capture + CallScreeningService event watchers.
   useEffect(() => {
@@ -2653,6 +3093,11 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       if (flatCheck.isFlat && !micBlockedSpokenRef.current) {
         micBlockedSpokenRef.current = true;
         setMicBlockedDuringCall(true);
+        dispatchListening({
+          type: 'cant_hear',
+          reason: 'hardware_silenced',
+          now: Date.now(),
+        });
         if (settingsRef.current.uiMode === 'simple') {
           const lang = settingsRef.current.language;
           void speakCalmly(getPrompts(lang).micBlocked, lang);
@@ -2671,7 +3116,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       setAccessibilityCaptureActive(false);
       setIsListeningMic(false);
       if (reason === 'call_ended' && liveSessionRef.current?.mode === 'real') {
-        void finalizeCallSession({ forceFamilyAlert: riskScoreRef.current >= 70 });
+        void finalizeCallSession({ forceFamilyAlert: waitingForRealCallEndRef.current || riskScoreRef.current >= 70 });
       }
     });
 
@@ -2689,7 +3134,6 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
         if (prevRoute !== 'speaker' && nextRoute === 'speaker') {
           setLastWarningText('');
           lastWarnTierRef.current = 'none';
-          void speakCalmly('Ab main sun raha hoon.', settingsRef.current.language);
         }
         void recalculateAndWarn(entriesRef.current);
       }
@@ -2740,6 +3184,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     startCallStateListener();
     const sub = addCallStateListener((snap) => {
       setCallSnapshot(snap);
+      if (activeOverlaySession()) return;
       const s = settingsRef.current;
       const lang = s.language;
       const prompts = getPrompts(lang);
@@ -2769,13 +3214,16 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
           snap.callState === 'ringing' &&
           Date.now() - lastNativeScreeningAlertAtRef.current < 15_000;
 
+        if (s.showCallOverlay && canDrawOverlays() && isServiceEnabled()) return;
+        const screened = getLastIncomingCallInfo();
+        if (screened.timestamp > 0 && (screened.isKnown || isPhoneInSafeNumbers(screened.number, s.safeNumbers))) return;
         if (s.uiMode === 'simple') {
           if (!recentScreeningHandled) {
             void speakCalmly(prompts.callDetectedOffer, lang);
           }
         } else if (s.autoListenUnknownCalls) {
           if (snap.callState === 'offhook') {
-            void startRealGuardCall({ silent: true });
+            void startRealGuardCall({ silent: true, userInitiated: false });
           } else if (!recentScreeningHandled) {
             showLocalAlertNotification(
               lang === 'hi' ? 'Pause कॉल सुरक्षा तैयार' : 'Pause Call Protection Ready',
@@ -2802,6 +3250,22 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const handleAlertActionUrl = (url: string | null | undefined) => {
       if (!url) return;
+      if (Platform.OS === 'android' && url.startsWith('pause://call-card/')) {
+        const path = url.slice('pause://call-card/'.length);
+        if (path === 'setup') setAccessibilitySetupOpen(true);
+        else if (path === 'report') navigate('report');
+        else if (path.startsWith('details/') || path.startsWith('report/')) {
+          const id = path.split('/')[1];
+          const history = loadCallSummaries();
+          const summary = history.find(item => item.id === id);
+          if (summary) {
+            setSummaries(history);
+            setActiveSummary(summary);
+            navigate(path.startsWith('report/') ? 'report' : 'after_call');
+          }
+        }
+        return;
+      }
       if (url.includes('alert-action/hangup_guide')) {
         if (liveSessionRef.current) {
           navigate('live_call');
@@ -3123,8 +3587,8 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       callScreeningRoleAvailable,
       callScreeningRoleHeld,
       refreshSystemAccessStates,
-      openAccessibilitySettings: openNativeAccessibilitySettings,
-      openAppInfoSettings: openNativeAppInfoSettings,
+      openAccessibilitySettings,
+      openAppInfoSettings,
       requestCallScreeningPermission,
       showHangupArrow,
       waitingForRealCallEnd,
@@ -3158,6 +3622,13 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       sendFallbackSms,
       deleteAllDataNow,
       runPermissionsVoiceOnboarding,
+      listeningState: listeningSnapshot.state,
+      listeningLevel: listeningSnapshot.level,
+      listeningError: listeningSnapshot.errorMessage,
+      listeningCantHearReason: listeningSnapshot.cantHearReason,
+      listeningLevelAvailable: listeningSnapshot.levelAvailable,
+      retryListening,
+      publishWebListening,
     }),
     [
       screen,
@@ -3253,6 +3724,9 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       sendFallbackSms,
       deleteAllDataNow,
       runPermissionsVoiceOnboarding,
+      listeningSnapshot,
+      retryListening,
+      publishWebListening,
     ]
   );
 

@@ -54,6 +54,14 @@ export async function dispatchFamilyAlert(params: {
     return { status: 'disabled', message: '' };
   }
 
+  // Guard: refuse to dispatch if no family member has been added yet.
+  // familyContactPhone must be non-empty; pairingCode must be a valid 6-digit code.
+  const hasContact = params.settings.familyContactPhone?.trim().length > 0;
+  const hasValidCode = /^\d{6}$/.test(params.settings.pairingCode ?? '');
+  if (!hasContact || !hasValidCode) {
+    return { status: 'disabled', message: '' };
+  }
+
   const timestamp = params.timestamp ?? Date.now();
   const activeProfile = params.profile ?? loadProfile();
   const displayName = getDisplayName(activeProfile, params.settings.language);
