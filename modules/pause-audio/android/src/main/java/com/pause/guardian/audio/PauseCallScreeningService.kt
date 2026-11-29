@@ -46,9 +46,20 @@ class PauseCallScreeningService : CallScreeningService() {
 
     if (!isKnownContact) {
       val display = rawNumber?.takeIf { it.isNotBlank() } ?: "Unknown"
-      postUnknownCallerNotification(display)
-      speakUnknownCallerWarning()
+      lastIncomingNumber = display
+      lastIncomingWasKnown = false
+      lastIncomingAt = System.currentTimeMillis()
+      val handled = CallOverlayManager.onIncomingCall(applicationContext, display, false)
+      if (!handled) {
+        postUnknownCallerNotification(display)
+        speakUnknownCallerWarning()
+      }
       PauseAudioModule.dispatchUnknownIncomingCall(display)
+    } else if (!rawNumber.isNullOrBlank()) {
+      lastIncomingNumber = rawNumber
+      lastIncomingWasKnown = true
+      lastIncomingAt = System.currentTimeMillis()
+      CallOverlayManager.onIncomingCall(applicationContext, rawNumber, true)
     }
   }
 
@@ -186,5 +197,15 @@ class PauseCallScreeningService : CallScreeningService() {
     const val CHANNEL_SCREENING_ID = "pause_call_screening_channel"
     const val SCREENING_NOTIFICATION_ID = 4115
     const val ANNOUNCEMENT_TEXT = "Anjaan number. Speaker par daal ke Pause chalu kijiye."
+
+    @Volatile
+    var lastIncomingNumber: String = ""
+
+    @Volatile
+    var lastIncomingWasKnown: Boolean = false
+
+    @Volatile
+    var lastIncomingAt: Long = 0L
+
   }
 }

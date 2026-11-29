@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { CheckCircle2, ChevronRight, PhoneIncoming, Shield, Settings, X } from 'lucide-react-native';
+import { Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { CheckCircle2, ChevronRight, Layers, PhoneIncoming, Shield, Settings, X } from 'lucide-react-native';
 import { usePause } from '../../hooks/usePause';
 import { getPrompts } from '../../i18n/strings';
 import { triggerLightHaptic } from '../../services/haptics';
@@ -23,6 +23,8 @@ export function AccessibilitySetupSheet() {
     openAccessibilitySettings,
     openAppInfoSettings,
     requestCallScreeningPermission,
+    overlayPermissionGranted,
+    requestOverlayPermission,
     refreshSystemAccessStates,
   } = usePause();
 
@@ -43,12 +45,16 @@ export function AccessibilitySetupSheet() {
 
   const handleOpenAccessibility = () => {
     triggerLightHaptic();
-    openAccessibilitySettings();
+    void openAccessibilitySettings().then(opened => {
+      if (!opened) Alert.alert('Pause', isHi ? 'सेटिंग्स → Accessibility → Installed apps → Pause चालू करें।' : 'Open Settings → Accessibility → Installed apps → Pause → Use Pause.');
+    });
   };
 
   const handleOpenAppInfo = () => {
     triggerLightHaptic();
-    openAppInfoSettings();
+    void openAppInfoSettings().then(opened => {
+      if (!opened) Alert.alert('Pause', isHi ? 'सेटिंग्स → Apps → Pause → ⋮ → Allow restricted settings खोलें।' : 'Open Settings → Apps → Pause → ⋮ → Allow restricted settings.');
+    });
   };
 
   const handleEnableScreening = async () => {
@@ -63,6 +69,11 @@ export function AccessibilitySetupSheet() {
           ? 'अनजान कॉल अलर्ट के लिए अनुमति नहीं मिली।'
           : 'Caller screening permission was not granted.'
     );
+  };
+
+  const handleOpenOverlayPermission = () => {
+    triggerLightHaptic();
+    requestOverlayPermission();
   };
 
   const isAndroid13Plus = Platform.OS === 'android' && Number(Platform.Version) >= 33;
@@ -176,8 +187,8 @@ export function AccessibilitySetupSheet() {
 
               <Text style={[styles.stepDetail, { color: colors.muted }, font('body', settings.language)]}>
                 {isHi
-                  ? 'नीचे बटन दबाएं → "Installed apps" या "Downloaded apps" खोलें → Pause चुनें → चालू करें।'
-                  : 'Tap Open Accessibility Settings below, pick Installed apps (or Downloaded apps), select Pause, and toggle it On.'}
+                  ? 'फ़ोन सेटिंग्स → Accessibility → "Installed apps" या "Downloaded apps" खोलें → Pause चुनें → चालू करें।'
+                  : 'In your phone’s Settings, open Accessibility, pick Installed apps (or Downloaded apps), select Pause, and toggle it On.'}
               </Text>
             </View>
 
@@ -203,8 +214,8 @@ export function AccessibilitySetupSheet() {
               </Text>
               <Text style={[styles.stepDetail, { color: colors.ink }, font('body', settings.language)]}>
                 {isHi
-                  ? '1. नीचे "App Info खोलें" दबाएं।\n2. ऊपर दाईं ओर ⋮ मेनू दबाएं → "Allow restricted settings" चुनें।\n3. वापस आकर Accessibility में Pause को On करें।'
-                  : '1. Tap Open App Info below.\n2. Tap the ⋮ menu in the top-right corner → Allow restricted settings.\n3. Return and open Accessibility settings to switch Pause On.'}
+                  ? '1. फ़ोन सेटिंग्स → Apps → Pause खोलें।\n2. ऊपर दाईं ओर ⋮ मेनू दबाएं → "Allow restricted settings" चुनें।\n3. वापस आकर Accessibility में Pause को On करें।'
+                  : '1. Open phone Settings → Apps → Pause.\n2. Tap the ⋮ menu in the top-right corner → Allow restricted settings.\n3. Return and open Accessibility settings to switch Pause On.'}
               </Text>
 
               <Pressable
@@ -242,6 +253,50 @@ export function AccessibilitySetupSheet() {
               </Text>
             </Pressable>
 
+            {/* Display over other apps: floating Pause card during calls */}
+            {Platform.OS === 'android' && (
+              <View
+                style={[
+                  styles.guideCard,
+                  {
+                    backgroundColor: colors.bg,
+                    borderColor: colors.hairline,
+                    borderRadius: radius.input,
+                  },
+                ]}
+              >
+                <View style={styles.screeningHeader}>
+                  <Layers size={18} strokeWidth={1.5} color={colors.ink} />
+                  <Text style={[styles.lead, { color: colors.ink }, font('medium', settings.language)]}>
+                    {isHi ? 'कॉल के ऊपर Pause का छोटा कार्ड' : 'Pause card on top of your calls'}
+                  </Text>
+                </View>
+                <Text style={[styles.body, { color: colors.muted }, font('body', settings.language)]}>
+                  {isHi
+                    ? 'कॉल के ऊपर Pause का छोटा कार्ड दिखाने के लिए "अन्य ऐप्स के ऊपर दिखाएं" अनुमति दें। अनुमति न देने पर Pause हेड्स-अप नोटिफ़िकेशन से चेतावनी देगा।'
+                    : 'To show Pause\'s card on top of your calls, allow "Display over other apps". If you skip this, Pause still warns you with a heads-up notification.'}
+                </Text>
+                {overlayPermissionGranted ? (
+                  <Text style={[styles.statusText, { color: colors.safe }, font('medium', settings.language)]}>
+                    {isHi ? '✓ कॉल कार्ड अनुमति चालू है।' : '✓ Display over other apps is allowed.'}
+                  </Text>
+                ) : (
+                  <Pressable
+                    accessibilityRole="button"
+                    style={[
+                      styles.outlinePill,
+                      { borderColor: colors.ink, backgroundColor: colors.surface, borderRadius: radius.pill },
+                    ]}
+                    onPress={handleOpenOverlayPermission}
+                  >
+                    <Text style={[styles.outlineText, { color: colors.ink }, font('semibold', settings.language)]}>
+                      {isHi ? 'कॉल कार्ड की अनुमति दें' : 'Allow Pause card on calls'}
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
+
             {/* Extra No-Mic Protection: CallScreeningService */}
             {callScreeningRoleAvailable && (
               <View
@@ -253,13 +308,13 @@ export function AccessibilitySetupSheet() {
                 <View style={styles.screeningHeader}>
                   <PhoneIncoming size={18} strokeWidth={1.5} color={colors.ink} />
                   <Text style={[styles.lead, { color: colors.ink }, font('medium', settings.language)]}>
-                    {isHi ? 'अनजान कॉल की तुरंत चेतावनी (बिना माइक के)' : 'Unknown caller voice reminder (No mic needed)'}
+                    {isHi ? 'अनजान कॉल की तुरंत चेतावनी (बिना माइक के)' : 'Identify unknown callers'}
                   </Text>
                 </View>
                 <Text style={[styles.body, { color: colors.muted }, font('body', settings.language)]}>
                   {isHi
-                    ? 'जब कोई नंबर आपके कॉन्टैक्ट्स में नहीं होगा, Pause घंटी बजते ही अलर्ट दिखाएगा और बोलेगा: "Anjaan number. Speaker par daal ke Pause chalu kijiye."'
-                    : 'When an incoming call is not in your contacts, Pause shows a notification and speaks: "Anjaan number. Speaker par daal ke Pause chalu kijiye."'}
+                    ? 'Pause को अपना Caller ID और स्पैम ऐप चुनें ताकि अनजान नंबर की घंटी बजते ही कार्ड दिख सके।'
+                    : 'Choose Pause as your caller ID and spam app so it can show the card for unknown callers while your phone is ringing.'}
                 </Text>
 
                 {!callScreeningRoleHeld ? (

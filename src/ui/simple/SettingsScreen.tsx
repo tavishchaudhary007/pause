@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ArrowLeft, Lock } from 'lucide-react-native';
 import { CalmSwitch } from '../../components/CalmSwitch';
 import { IdentitySetupCard } from '../../components/IdentitySetupCard';
@@ -32,6 +32,8 @@ export function SettingsScreen() {
     callScreeningRoleAvailable,
     callScreeningRoleHeld,
     requestCallScreeningPermission,
+    overlayPermissionGranted,
+    requestOverlayPermission,
     firebaseReady,
     getDisplayName,
     saveFamilyContact,
@@ -292,6 +294,53 @@ export function SettingsScreen() {
       </View>
 
       <IdentitySetupCard />
+
+      {Platform.OS === 'android' && (
+        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.hairline, borderRadius: radius.card }]}>
+          <Text style={[styles.cardHeading, { color: colors.ink }, font('medium', settings.language)]}>
+            {isHi ? 'कॉल पर Pause कार्ड' : 'Pause card on calls'}
+          </Text>
+          <View style={styles.switchRow}>
+            <Text style={[styles.switchLabel, { color: colors.ink }, font('body', settings.language)]}>
+              {isHi ? 'कॉल के ऊपर कार्ड दिखाएं' : 'Show Pause card on calls'}
+            </Text>
+            <CalmSwitch
+              value={settings.showCallOverlay}
+              onValueChange={(v) => {
+                updateSettings({ showCallOverlay: v });
+                if (v && !overlayPermissionGranted) {
+                  requestOverlayPermission();
+                }
+              }}
+            />
+          </View>
+          <View style={styles.switchRow}>
+            <Text style={[styles.switchLabel, { color: colors.ink }, font('body', settings.language)]}>
+              {isHi ? 'केवल अनजान नंबर' : 'Only for unknown numbers'}
+            </Text>
+            <CalmSwitch
+              value={settings.overlayOnlyUnknown}
+              onValueChange={(v) => updateSettings({ overlayOnlyUnknown: v })}
+            />
+          </View>
+          <View style={styles.switchRow}>
+            <Text style={[styles.switchLabel, { color: colors.ink }, font('body', settings.language)]}>
+              {isHi ? 'खतरे पर अपने आप खोलें' : 'Auto-expand on danger'}
+            </Text>
+            <CalmSwitch
+              value={settings.overlayAutoExpandDanger}
+              onValueChange={(v) => updateSettings({ overlayAutoExpandDanger: v })}
+            />
+          </View>
+          {!overlayPermissionGranted ? (
+            <Text style={[styles.smallHelper, { color: colors.muted }, font('body', settings.language)]}>
+              {isHi
+                ? 'कार्ड दिखाने के लिए "अन्य ऐप्स के ऊपर दिखाएं" अनुमति दें।'
+                : 'Allow "Display over other apps" to show the card.'}
+            </Text>
+          ) : null}
+        </View>
+      )}
 
       <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.hairline, borderRadius: radius.card }]}>
         <Text style={[styles.cardHeading, { color: colors.ink }, font('medium', 'en')]}>

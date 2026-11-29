@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ChevronRight, Lock, UserPlus } from 'lucide-react-native';
 import { CalmSwitch } from '../../components/CalmSwitch';
 import { IdentitySetupCard } from '../../components/IdentitySetupCard';
@@ -372,6 +372,76 @@ export function SettingsScreen() {
             onValueChange={handleToggleFloatingBubble}
           />
         </View>
+
+        {Platform.OS === 'android' && (
+          <>
+            <View style={[styles.divider, { backgroundColor: colors.hairline }]} />
+
+            <View style={styles.switchRow}>
+              <View style={styles.switchCol}>
+                <Text style={[styles.switchTitle, { color: colors.ink }, font('body', settings.language)]}>
+                  {isHi ? 'कॉल पर Pause कार्ड दिखाएं' : 'Show Pause card on calls'}
+                </Text>
+                <Text style={[styles.switchSub, { color: colors.muted }, font('body', settings.language)]}>
+                  {overlayPermissionGranted
+                    ? isHi
+                      ? 'कॉल के दौरान स्क्रीन पर छोटा कार्ड दिखेगा'
+                      : 'Shows a small draggable card over the call screen'
+                    : isHi
+                      ? 'इसके लिए "अन्य ऐप्स के ऊपर दिखाएं" अनुमति चाहिए'
+                      : 'Needs "Display over other apps" permission'}
+                </Text>
+              </View>
+              <CalmSwitch
+                value={settings.showCallOverlay}
+                onValueChange={(v) => {
+                  updateSettings({ showCallOverlay: v });
+                  if (v && !overlayPermissionGranted) {
+                    requestOverlayPermission();
+                  }
+                }}
+              />
+            </View>
+
+            <View style={[styles.divider, { backgroundColor: colors.hairline }]} />
+
+            <View style={styles.switchRow}>
+              <View style={styles.switchCol}>
+                <Text style={[styles.switchTitle, { color: colors.ink }, font('body', settings.language)]}>
+                  {isHi ? 'केवल अनजान नंबरों के लिए' : 'Only for unknown numbers'}
+                </Text>
+                <Text style={[styles.switchSub, { color: colors.muted }, font('body', settings.language)]}>
+                  {isHi
+                    ? 'जाने-पहचाने संपर्कों और सेफ नंबरों पर कार्ड नहीं दिखेगा'
+                    : 'Known contacts and safe numbers stay quiet'}
+                </Text>
+              </View>
+              <CalmSwitch
+                value={settings.overlayOnlyUnknown}
+                onValueChange={(v) => updateSettings({ overlayOnlyUnknown: v })}
+              />
+            </View>
+
+            <View style={[styles.divider, { backgroundColor: colors.hairline }]} />
+
+            <View style={styles.switchRow}>
+              <View style={styles.switchCol}>
+                <Text style={[styles.switchTitle, { color: colors.ink }, font('body', settings.language)]}>
+                  {isHi ? 'खतरे पर कार्ड अपने आप खोलें' : 'Auto-expand on danger'}
+                </Text>
+                <Text style={[styles.switchSub, { color: colors.muted }, font('body', settings.language)]}>
+                  {isHi
+                    ? 'जोखिम 70+ होते ही कार्ड बड़ा और लाल हो जाएगा'
+                    : 'Card opens in red with a strong warning at risk 70+'}
+                </Text>
+              </View>
+              <CalmSwitch
+                value={settings.overlayAutoExpandDanger}
+                onValueChange={(v) => updateSettings({ overlayAutoExpandDanger: v })}
+              />
+            </View>
+          </>
+        )}
 
         <View style={[styles.divider, { backgroundColor: colors.hairline }]} />
 

@@ -43,6 +43,32 @@ class VoskOfflineTranscriber(context: Context) {
     }
   }
 
+  private var streamingId: String? = null
+  private var streamingRecognizer: Recognizer? = null
+
+  // Keep decoder state across short audio packets so words spanning packets remain intact.
+  fun stream(id: String, path: String, language: String): Map<String, Any> {
+    if (streamingId != id) {
+      closeStream()
+      val model = getOrLoadModel(if (language == "hi") LANG_HI else LANG_EN_IN)
+        ?: return mapOf("available" to false)
+      streamingRecognizer = Recognizer(model, SAMPLE_RATE_HZ.toFloat())
+      streamingId = id
+    }
+    val recognizer = streamingRecognizer ?: return mapOf("available" to false)
+    val pcm = if (path.isEmpty()) null else readWavPcmPayload(File(path))
+    val complete = pcm == null || recognizer.acceptWaveForm(pcm, pcm.size)
+    val result = if (pcm == null) recognizer.finalResult else if (complete) recognizer.result else recognizer.partialResult
+    return mapOf("available" to true, "text" to JSONObject(result).optString(if (complete) "text" else "partial"), "final" to complete)
+  }
+
+  fun closeStream(id: String? = null) {
+    if (id != null && id != streamingId) return
+    streamingRecognizer?.close()
+    streamingRecognizer = null
+    streamingId = null
+  }
+
   fun transcribeWavChunk(wavPath: String, preferredLang: String): TranscribeResult {
     val cleanPath = if (wavPath.startsWith("file://")) wavPath.removePrefix("file://") else wavPath
     val file = File(cleanPath)
@@ -227,7 +253,10 @@ class VoskOfflineTranscriber(context: Context) {
     targetDir.mkdirs()
     val tmpZip = File.createTempFile("vosk_dl_", ".zip", appContext.cacheDir)
     return try {
-      URL(url).openStream().use { input ->
+      URL(url).openConnection().apply {
+        connectTimeout = 8000
+        readTimeout = 15000
+      }.getInputStream().use { input ->
         FileOutputStream(tmpZip).use { output ->
           input.copyTo(output)
         }
@@ -303,6 +332,7 @@ class VoskOfflineTranscriber(context: Context) {
   }
 
   fun release() {
+    closeStream()
     synchronized(modelLock) {
       try {
         hiModel?.close()

@@ -2,6 +2,28 @@ export type AppLanguage = 'hi' | 'en';
 
 export type UiMode = 'simple' | 'standard';
 
+/**
+ * Shared listening feedback state. Every screen reads this from PauseContext.
+ * idle: not listening, starting: mic opening, listening: mic open and quiet,
+ * hearing: level above threshold, processing: final text is being scored,
+ * cantHear: mic open but silent (or hardware-silenced), error: mic failed.
+ */
+export type ListeningState =
+  | 'idle'
+  | 'starting'
+  | 'listening'
+  | 'hearing'
+  | 'processing'
+  | 'cantHear'
+  | 'error';
+
+export type CantHearReason =
+  | 'silence'
+  | 'hardware_silenced'
+  | 'permission'
+  | 'recognizer'
+  | 'no_mic';
+
 export type StandardTab = 'home' | 'history' | 'sms_check' | 'settings';
 
 export type AppScreen =
@@ -154,6 +176,9 @@ export type AppSettings = {
   vibrationEnabled: boolean;
   silenceAutoAlertEnabled: boolean;
   floatingBubbleEnabled: boolean;
+  showCallOverlay: boolean;
+  overlayOnlyUnknown: boolean;
+  overlayAutoExpandDanger: boolean;
   safeNumbers: SafeNumberEntry[];
   blockedNumbers: string[];
   familyModeActive: boolean;
