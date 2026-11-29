@@ -1,0 +1,156 @@
+PAUSE — PROJECT CONTEXT FOR ANOTHER AI
+Working-copy snapshot · 29 November 2026 · app version 1.0.0
+
+1. What Pause does
+
+Pause is a phone-call and message scam-warning app for people in India. Its tagline is “A calm voice before you pay.” It is designed around a moment when someone on a call feels pressured to act. It listens where the platform permits, looks for specific signs of fraud, explains the warning, and gives the person something they can do immediately. They can hang up, mark a false alarm, ask family for help, or prepare a report. It also checks text the user pastes or shares. Its UI languages are Hindi and English. Its speech and phrase handling also cover Hinglish, Romanized Hindi, Devanagari and Indian English.
+
+There are two human roles. The protected person runs Pause during a call or checks a message. A trusted relative or caregiver can pair to receive alerts. One device can also display a local test alert. The product deals in warning signs. It has no bank integration, payment hold, verified caller-identity service or ground-truth determination that fraud occurred. A score of 85 means 85 points on its risk scale. It does not mean an 85% probability of fraud.
+
+2. First run, modes and design
+
+The main app starts with a spoken mode chooser. Simple and Standard use the same saved settings, contacts, summaries and underlying rules. The mode changes how the user interacts and how strongly the app interrupts them. Direct browser visits to /family and /call open their dedicated screens before the mode chooser.
+
+Simple starts in Hindi. It has a prominent microphone, large text and touch targets, spoken questions, short answers, vibration and guided confirmations. A person can start listening, try a demo, hear an explanation, check a message or set up a family contact without navigating a dense dashboard. Its live warning path enables speech, vibration and silence escalation as part of the mode. The settings flags used by Standard alone do not describe Simple's behavior.
+
+Standard starts in English with voice warnings off, vibration on and silence-triggered alerts off. Home, History, Check SMS and Settings are its four tabs. Live Call, Call Summary, Report, Family Alerts and the call-mic diagnostic are secondary screens. Home summarizes the past seven days. History lists calls started in the last 24 hours. A weekly “flagged” call is one scoring at least 40. Simulated sessions are stored with a mode field and can contribute to those counts.
+
+The optional four-digit parent/caregiver PIN gates leaving locked Simple Mode. It is a local preference lock. The app stores a deterministic digest and does not use the PIN to encrypt history or authenticate a family member. A first switch to Standard applies its initial defaults. Later mode changes use the existing settings.
+
+The visual system uses a warm off-white or near-black surface, green for low risk, amber for caution and red for danger. Text labels and numbers accompany color. Geist supplies the main Latin UI face, Mukta supports Hindi, Instrument Serif is used for display text, and DM Sans is available as a fallback. A wide browser window presents the app inside a phone-width frame. Nine reference screenshots under docs/screenshots show both modes and several light/dark states.
+
+3. What a person can actually try
+
+• Scripted calls on web or Android. The app speaks timed lines from demo-calls.json and passes the text through its real scoring engine. The four scripts are Fake Bank KYC, Digital Arrest, Normal Delivery and Normal Family. Replaying each turn locally with rules only produced 0 → 40 → 85 → 100, 25 → 25 → 55 → 100, 0 → 0 → 0 → 0, and 0 → 0 → 0 → 0 respectively. These are reproducible examples, not a measurement of detection accuracy. Demo identity is fictional and held in memory. The resulting session still goes through shared history and alert logic.
+
+• Browser live mic. “Live test: speak like a scammer” opens a session and requests microphone access. The page supports speech or typed phrases, displays interim and final text, and shows the changing score and reasons. For example, “Aapka KYC expire ho gaya hai, OTP batayiye” combines two separate warning signs. Saying or tapping “Kaat do” ends this session. A recent browser mic test is saved as a real-mode external session labeled “Live Mic Test (Web)”.
+
+• Browser call room. Open /call, create a room as the protected host, then open the six-digit room link in a second tab or device as caller. WebSocket signaling at /ws/call exchanges the offer, answer, ICE candidates and hang-up messages. WebRTC carries the peer audio. The host runs detection. The MediaRecorder/Sarvam path accepts the received stream. The Web Speech fallback starts browser recognition on its own microphone, so reliable transcription of the remote track depends on which speech path is active. The configuration uses a public STUN server and has no TURN relay configured. “Kaat do” can disconnect this browser room. A browser has no access to an ordinary SIM call.
+
+• Android cellular call. Pause can use incoming-call screening, call-state and audio-route events, a foreground service, an Accessibility service and an on-call card. The intended two-sided setup is speakerphone, where the microphone can pick up the other person's voice. In earpiece or headset mode, Pause interprets the protected person's side and warns accordingly. “Kaat do” guides the user to press the dialer's red button. The regular app observes the call state before finishing this hang-up flow.
+
+• SMS and shared text. Paste text in either mode, or share text from Android Messages, WhatsApp or another app through the OS share sheet. The result includes a score, short verdict and reasons. Simple can read the verdict aloud. The current SMS result lives in provider state. Call history and SMS results are separate. The app does not require automatic access to the SMS inbox for this feature.
+
+• After a call. The summary includes the score, likely scam category, reasons, caller details and any retained transcript. The user can hear an explanation, share a warning, prepare a report, and in Standard manage the caller's safe/block-list status. A local safe-number entry affects monitoring eligibility. The block list is stored by Pause. The Android screening service currently allows the incoming call through.
+
+• Reporting. The report screen prepares text, can copy a summary to the clipboard, and offers the configured tel:1930 and cybercrime.gov.in destinations. The person continues in the dialer or portal. The stored reportedTo1930 flag can be set on opening the report flow. It is not evidence that a complaint reached an authority.
+
+4. How the score works
+
+The rules in src/engine/riskEngine.ts evaluate text and run locally without cloud keys. In the ordinary call path a distinct rule contributes its points once across all active transcript entries. Repeating one phrase does not keep increasing the score.
+
+  Ordinary call indicator                         Points
+  OTP / one-time password                          30
+  UPI PIN or related credential rule               40
+  Screen sharing or remote access                  40
+  Arrest, CBI or police impersonation language     25
+  Urgency                                           15
+  Secrecy                                           30
+  KYC or account threat                             40
+
+The call engine caps the sum at 100, takes the higher of the local score and the latest optional model score, subtracts any false-alarm penalty, and clamps the result to 0–100. The one-sided cap and a frozen meter can then affect the displayed value. It merges up to four distinct reasons. The standard user-facing bands are 0–39 “Safe”, 40–69 “Careful”, and 70–100 “Likely scam”. Low scores mean little or no recognized evidence. Category identifiers are fake_bank_kyc, electricity_cutoff, digital_arrest, courier_customs, family_emergency, investment and none. A matched, otherwise unclassified high-enough local result can fall back to fake_bank_kyc.
+
+For earpiece/headset calls the alternative indicators are reading digits aloud (50), mentioning an OTP (40), speaking about a PIN (50), screen sharing (50), a payment (35), repeating a scammer's claim (25), and fear or pleading (30). The score caps at 85 in this mode unless digits or a PIN are detected. The detector recognizes digit sequences in numeric and spoken forms. Digits in the same utterance as an OTP/PIN mention, or in a subsequent utterance, can trigger an immediate opted-in family alert.
+
+“Ye asli hai” / “It's safe” dismisses the current warning. The foreground call path marks matching entries safe, ignores the rule IDs already identified and adds a 30-point penalty for that session. In Standard the user can also be offered the option of saving the number as safe. In the speech-recognition path, confidence below 0.5 sustained for about ten seconds can freeze the current value until confidence recovers. A hardware-silenced mic is a separate condition with its own diagnostic guidance.
+
+SMS uses the ordinary phrase rules plus extra signals. A threatened KYC/account/service block can add 45, asking the recipient to send an OTP can add 20, and a suspicious link or APK pattern can add 25, capped at 100. The OTP-solicitation bonus has a check for “never/don't share” wording. Local and optional AI scores are combined by taking the higher. Link checks are text patterns, not a remote URL reputation lookup.
+
+5. Voice, language and accessible interactions
+
+The main voice parser expects the wake word at the beginning of a phrase. It accepts “Pause”, “paus”, “pauz”, “pose”, “पॉज़” and “पॉज”. Active-call, after-call and pending-dialog contexts allow shorter replies. The parser combines phrase aliases, fuzzy matching via Fuse.js and speech-recognition confidence. Simple asks for confirmation below 0.7. Standard holds back an uncertain command and signals low confidence. The browser live-detection hook handles a smaller command set, including hang-up.
+
+  “Pause suno”                  Start listening
+  “Kaat do”                     End the demo/browser session or guide cellular hang-up
+  “Ye asli hai”                 Mark the current warning as a false alarm
+  “Asli tha?”                   Request the call explanation
+  “Report karo”                 Enter the reporting flow
+  “Ruk jao” / “Band karo”       Pause protection or stop the current listening/session flow
+  Family-setup phrases          Collect relationship, name and number in Simple
+  SMS-check phrases             Open the message checker
+  Yes/no                        Answer a pending confirmation
+
+The optional profile has a protected name, preferred form of address and language. Display-name priority is preferred address, then person's name, then a neutral localized “your family member”. Family relationship presets and optional honorific chips are UI choices. No named relative is preassigned. A one-time migration removes legacy sample contacts/defaults and preserves user choices. Family-message copy should continue to work for an unnamed user of any gender.
+
+6. Speech, Android permissions and the background call card
+
+• The foreground Android call path detects speaker, earpiece or headset. With an active call and Accessibility enabled it uses AudioRecord, tries available audio sources and produces temporary 16 kHz mono WAV chunks, normally about five seconds. Online with a nonempty Worker URL, the Accessibility path tries Sarvam through /stt and falls back to local Vosk on failure. Offline or without the URL, it selects Vosk. The separate useSarvamStt and preferOnDeviceStt preferences apply to other recording/recognizer paths. They are not a global guarantee that all speech stays on device.
+
+• Gradle attempts to bundle Hindi vosk-model-small-hi-0.22 and Indian-English vosk-model-small-en-in-0.4. Downloads can be skipped with VOSK_SKIP_MODEL_DOWNLOAD. The implementation also has a runtime model-download fallback. Offline transcription requires an available model. For ordinary microphone recognition the app can use expo-speech-recognition. The speakerphone call-mic test shows device speech engines, call/audio state, mic activity and transcript behavior. Flat Accessibility mic input for about eight seconds with no transcript can prompt a second-phone speakerphone setup.
+
+• Android setup separates microphone and phone/contact access, notifications, Accessibility, permission to display over other apps, and selection as the call-screening app. The setup sheet guides the user to Android Settings. Granting one of these does not unlock all the others. With contact access, screening distinguishes known callers and can prompt about an unknown number. The optional small floating risk bubble, full native call card, and Accessibility recording indicator are separate UI elements.
+
+• The current working copy has a native, draggable call card with ringing, listening, expanded and summary states. It can be restricted to unknown callers, skips safe numbers, and can auto-expand on danger. It offers controls for speakerphone, hang-up guidance, marking safe, family and reporting. It can operate over the dialer when the React screen is not open. The background task PauseOverlayCall receives native events, feeds short audio packets to local streaming Vosk, scores partial and final phrases using the same rule engine, and deletes processed chunks. That headless scoring path passes no LLM result. It saves a transcript and a summary keyed to the actual call ID. Details and Report deep links use that ID to reopen the right record. The foreground provider checks for an active overlay session to avoid two competing handlers.
+
+• The README describes APK sideloading and marks the listed Pixel, Samsung, Xiaomi/Redmi/POCO and OnePlus/OPPO/Realme device checks pending. Audio behavior depends on OS, handset, route, permissions and speech assets. No equivalent iOS cellular-capture implementation was identified. The Expo iOS script and permission strings alone do not establish iOS feature parity.
+
+7. Family pairing and alert delivery
+
+The protected installation generates a six-digit family pairing code. A trusted contact stores a name, relationship and phone. A family member uses the pairing code to receive a feed or notifications. A family pairing code and a six-digit WebRTC room code have different purposes and backends.
+
+The shared foreground flow defaults automatic family alerts off. With opt-in, a high-risk call ending at 70+ or an explicit guided hang-up can dispatch an alert. A red warning can arm an eight-second silence timer in Simple or, when enabled, Standard. The timer checks risk of at least 85 before sending. There is a separate immediate one-sided digit trigger. A manual family action explicitly requests a send. Repeat alerts within one call are guarded in the main flow.
+
+On mobile the Worker stores pairings and alert feeds and can send Firebase Cloud Messaging (FCM) push. If delivery through the shared dispatcher fails, it can queue the alert locally and retry through a configured Worker on reconnect. WhatsApp and SMS fallbacks open prefilled composers for the user. The code also supports a local test feed. Family alerts carry a pairing code, risk, category, timestamp and display name/message as applicable. The family alert payload does not contain the transcript.
+
+On web, /family uses the Express family API. An open tab can receive Server-Sent Events (SSE). A service worker can show Web Push notifications after subscription and permission, even when the portal is not foregrounded. A notification opens or focuses the portal. The browser live mic and WebRTC finalizer explicitly posts a family alert for a requested alert or score of at least 70, independently of the main automatic-alert opt-in. Some UI flags record an alert attempt or queueing. They are not delivery receipts. Express and the Worker keep independent family stores. The sender and recipient must use the same backend to share a feed.
+
+8. Data, privacy and expiration
+
+The app uses React state for the active session. Native persistent storage uses MMKV and browser storage uses localStorage. Both have an in-memory fallback. The principal local records are settings, user profile, trusted contacts, call summaries, transcript records, family alerts and pending alerts. Native call-card preferences are also mirrored for the Android services.
+
+A transcript entry has an ID, time, text, recognition confidence, final/interim state, matched rules and marked-safe status. A summary records call ID, start/end times, caller label and number, real/simulated mode, final score, type, reasons, detected language, snippet count, transcript expiry/deletion flags, and report/family-alert flags.
+
+Transcript expiry is 24 hours from finalization. Reads reject expired transcripts. Physical cleanup runs on startup and every 15 minutes while the provider is running, and updates the summary's deletion flag. Summaries have a separate lifetime. Current caps are 200 summaries, 40 call transcripts, 15 contacts, 40 local family-alert records and 20 pending alerts. The local clear-history action removes summaries, transcripts and both alert lists. Profile, settings, contacts and remote service records have separate lifecycles.
+
+There is no user-facing call-recording archive. Android Accessibility/headless processing writes temporary audio files and removes processed chunks. Enabled Sarvam paths send audio to a remote service. Browser speech recognition uses the browser's speech implementation. Foreground call checks can send roughly the latest 30 seconds of text every 10 seconds to the configured analysis endpoint. SMS analysis can send the pasted message text. The request builder sends the text it receives. I found no general redaction step before that request. A masked number in a report and a transcript-free family alert are different from anonymizing text sent to an AI provider.
+
+9. Architecture and source map
+
+The client is an Expo SDK 58 app using React 19.3, React Native 0.88.1, React Native Web and strict TypeScript. The major components are a shared React provider, pure domain logic, two sets of mobile-style screens, two Kotlin Expo modules, an Express web server and a separate Cloudflare Worker. There is no central user-account database in the inspected implementation.
+
+  index.ts, App.tsx                     Register headless/FCM handlers, mount ShareIntentProvider and PauseProvider, select direct web route or mode router.
+  src/context/PauseContext.tsx          Main navigation, live sessions, voice dialogs, warnings, alerts, permissions, retention and persistence integration.
+  src/types/pause.ts                    Contracts for screens, settings, profiles, transcript entries, summaries, contacts and family alerts.
+  src/engine/                           Risk and SMS rules, voice matching, mode/PIN/phone helpers, time windows and navigation history.
+  src/constants/, src/i18n/             Identity, helpline, Worker default, wake words, profile choices and bilingual prompts.
+  src/ui/simple/, src/ui/standard/      Mode-specific screens, their routers and the actions each mode exposes.
+  src/ui/shared/, src/components/       Mode choice, identity setup, PIN modal, Accessibility setup, warnings, transcript highlighting and motion.
+  src/ui/web/, src/hooks/useWebDetectionSession.ts
+                                       Browser live mic, WebRTC room, family portal, browser-specific recognition and scoring lifecycle.
+  src/theme/, docs/screenshots/         Theme, fonts, insets and visual references.
+  src/storage/                          Persistence, identity migration, retention and size limits.
+  src/services/                         Network, permissions, sharing, speech/haptics, cloud routes, family dispatch, FCM and Android headless task. Check .native, .android and .web suffixes.
+  src/screens/CallMicTestScreen.tsx      Physical-device microphone diagnostic.
+  modules/pause-audio/                  Accessibility audio, Vosk, screening, route detection, native card and overlay-session queue. The com.tavish.pause.audio service declared in the library manifest extends the com.pause.guardian.audio implementation.
+  modules/pause-call-state/             Telephony state, foreground service, ongoing and actionable notifications, notification receiver and floating bubble.
+  plugins/withPauseAccessibility.js     Expo prebuild permissions and native call-screening service registration.
+  server/index.js, public/sw.js         Express APIs, static web hosting, browser family delivery and WebSocket signaling.
+  worker/src/index.ts                   Mobile/cloud proxy, KV pairing/feed and optional FCM.
+  demo-calls.json, tests/pause.test.mjs  Reproducible examples and regression coverage.
+
+10. Services and configuration
+
+Express serves dist/ and the web application. GET /health and /api/config expose health and capability information. POST /api/analyze checks call or SMS text with Gemini. POST /api/stt accepts multipart audio for Sarvam saaras:v4. The family routes include GET /api/family/vapid-public-key, POST /api/family/subscribe, GET /api/family/alerts, GET /api/family/stream and POST /api/family/alert. /ws/call handles signaling. Express stores up to 30 family alerts per code, plus push subscriptions, in a JSON store (temporary directory by default, configurable with FAMILY_STORE_PATH). Call rooms are in memory. Missing AI or STT keys produce key_not_set. Without VAPID keys, the server generates a temporary pair for that run.
+
+The Cloudflare Worker exposes GET /health, POST /analyze, POST /stt, POST /pair/create, POST /pair/join, POST /alert and GET /alerts. PAUSE_KV stores pairings with a 30-day TTL and feeds with a seven-day TTL and up to 25 items per code. FCM HTTP v1 uses a configured Firebase service account. The Worker has origin handling and KV-backed IP limits for analysis and transcription. The normalized AI response contains risk, scam_type, reasons and language_detected. Express defaults to gemini-2.5-flash. The current Worker configuration names gemini-3.5-flash-lite and implements candidate-model fallback. Those are repository configuration values, not evidence that a deployed provider serves a particular model.
+
+Endpoint selection matters. DEFAULT_WORKER_URL reads EXPO_PUBLIC_WORKER_URL with a literal hosted Worker URL as fallback. For analysis, a nonempty saved Worker URL takes precedence even in the browser. With a blank Worker URL a browser can use same-origin /api/analyze. Browser MediaRecorder STT, /family and WebRTC signaling use the Express origin. A frontend development server or static export alone does not supply these server routes. For a same-origin-only web demonstration, check the saved Worker URL as well as the Express configuration. A successful run without supplying personal API keys is not proof that every feature operates offline.
+
+Relevant optional server settings are GEMINI_API_KEY, GEMINI_MODEL, SARVAM_API_KEY, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT. The Worker uses its own bindings/secrets, including FIREBASE_SERVICE_ACCOUNT_JSON, plus optional ALLOWED_ORIGINS. The Android config conditionally activates Firebase plugins when google-services.json exists. The checked-in Worker configuration still contains a placeholder KV namespace ID.
+
+11. Run, build and verification
+
+  Full browser demo         docker compose up --build
+                            Open http://localhost:3000, with /family and /call on the same origin.
+  Client development        npm ci, then npm run web or npm start
+  Local full web stack      npx expo export -p web, then node server/index.js (after installing dependencies)
+  Android development       npm run android (native Android toolchain and a development build)
+  Android distribution      npx eas build -p android --profile preview produces the internal APK.
+                            The development profile selects a dev-client APK. The production profile selects an AAB.
+  Project checks            npm run typecheck and npm test
+  Worker development        Inside worker/, install its dependencies, set a real PAUSE_KV binding for deployment,
+                            configure the chosen service secrets, and use its dev, typecheck or deploy scripts.
+
+This snapshot includes local changes beyond master commit 34b43c1, notably the background Android call card, service registration, Worker/configuration and web recognition changes. A clean checkout of that commit does not reproduce all the behavior described above.
+
+The root TypeScript check and all 26 repository tests passed for this handoff. Coverage includes the demo thresholds, voice and SMS rules, PIN and retention, identity migration, one-sided rules, mock background-card behavior, local Express endpoints and WebSocket signaling. Some Android checks inspect source declarations or run mocks. The root typecheck excludes the separate Worker project. This review did not run a physical SIM call, build an APK, deploy the Worker, verify a paid AI/STT request, or confirm push delivery to a real relative's device. The repository has no measured real-world fraud detection accuracy in the reviewed materials.
