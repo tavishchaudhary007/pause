@@ -16,6 +16,14 @@ const SETTINGS = {
   'org.gradle.workers.max': '2',
 };
 
+// EAS passes -Dorg.gradle.parallel=true in GRADLE_OPTS, which wins over
+// gradle.properties, and its workers have killed the daemon while linking
+// Skia for four ABIs at once. Cloud builds therefore build one ABI; local
+// builds keep all of them so the emulator still works.
+if (process.env.EAS_BUILD) {
+  SETTINGS.reactNativeArchitectures = 'arm64-v8a';
+}
+
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
