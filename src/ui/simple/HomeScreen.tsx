@@ -13,6 +13,7 @@ import {
 } from 'lucide-react-native';
 import { AiOfflineBanner } from '../../components/AiOfflineBanner';
 import { ListeningOrb } from '../../components/ListeningOrb';
+import { WakeStatusLine } from '../shared/WakeStatusLine';
 import { BreathingDot, BreathingRing, FadeRiseView } from '../../components/Motion';
 import { WebVoiceFallbackBar } from '../../components/WebVoiceFallbackBar';
 import { Wordmark } from '../../components/Wordmark';
@@ -326,6 +327,7 @@ export function HomeScreen() {
           <Text style={[styles.micLabel, { color: colors.ink }, font('semibold', settings.language, micActionLabel)]}>
             {micActionLabel}
           </Text>
+          <WakeStatusLine />
           <WebVoiceFallbackBar />
         </View>
       </FadeRiseView>

@@ -120,6 +120,8 @@ export function createInCallCommandGate(now: () => number = () => Date.now()) {
 
 export const SELF_ECHO_TAIL_MS = 700;
 export const SELF_ECHO_MEMORY_MS = 10_000;
+/** Late recognizer results of Pause's own short lines arrive within this window. */
+export const SHORT_ECHO_WINDOW_MS = 2000;
 
 function wordsOf(text: string): string[] {
   return cleanCommandText(text).split(' ').filter(Boolean);
@@ -157,6 +159,10 @@ export function createSelfEchoGuard(now: () => number = () => Date.now()) {
       if (speakingDepth > 0 || now() - quietAt < SELF_ECHO_TAIL_MS) return true;
       const t = now();
       while (spoken.length > 0 && t - spoken[0].at > SELF_ECHO_MEMORY_MS) spoken.shift();
+      // A short command ("Pause suno") is often inside Pause's own prompt ("...Pause suno
+      // boliye"). Only treat it as an echo right after Pause stopped talking; later it is
+      // the user answering the prompt.
+      if (wordsOf(text).length <= 2 && t - quietAt > SHORT_ECHO_WINDOW_MS) return false;
       return spoken.some((s) => overlapRatio(text, s.text) >= 0.6);
     },
   };

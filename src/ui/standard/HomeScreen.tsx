@@ -5,6 +5,7 @@ import { AiOfflineBanner } from '../../components/AiOfflineBanner';
 import { CalmSwitch } from '../../components/CalmSwitch';
 import { BreathingDot, FadeRiseView } from '../../components/Motion';
 import { ListeningOrb } from '../../components/ListeningOrb';
+import { WakeStatusLine } from '../shared/WakeStatusLine';
 import { WebVoiceFallbackBar } from '../../components/WebVoiceFallbackBar';
 import { usePause } from '../../hooks/usePause';
 import { triggerLightHaptic } from '../../services/haptics';
@@ -349,6 +350,7 @@ export function HomeScreen() {
             </View>
           )}
 
+          <WakeStatusLine />
           <WebVoiceFallbackBar compact />
 
           <View style={[styles.rowHairline, { backgroundColor: colors.hairline }]} />

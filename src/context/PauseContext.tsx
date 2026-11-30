@@ -45,6 +45,7 @@ import {
   verifyPin,
   type SttFallbackReason,
 } from '../engine/modeHelpers';
+import { matchWakePhrase, WAKE_NO_SPEECH_MS } from '../engine/wakePhrase';
 import {
   createInCallCommandGate,
   createInterimRuleConfirmer,
@@ -322,6 +323,10 @@ type PauseContextValue = {
   sttConfigured: boolean;
   /** A call-audio "Kaat do" / "Ye asli hai" waiting for a tap or a second "haan". */
   inCallPendingCommand: InCallIntent | null;
+  /** Home mic input level (0..1) and last raw text, for the dev-only line. */
+  wakeDebug: { level: number; heard: string };
+  /** True after 8 s of home listening with no speech. */
+  wakeNoSpeechHint: boolean;
   confirmInCallCommand: () => Promise<void>;
   cancelInCallCommand: () => void;
   vapidPublicKey: string;
@@ -465,6 +470,13 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   const [waitingForRealCallEnd, setWaitingForRealCallEnd] = useState(false);
   const [dialogPromptText, setDialogPromptText] = useState('');
   const [lastHeardCommand, setLastHeardCommand] = useState('');
+  // Home-screen wake listening ("Pause suno"): dev line + no-speech hint.
+  const [wakeDebug, setWakeDebug] = useState<{ level: number; heard: string }>({ level: 0, heard: '' });
+  const [wakeNoSpeechHint, setWakeNoSpeechHint] = useState(false);
+  const wakeLevelRef = useRef({ last: 0, loggedAt: 0, uiAt: 0 });
+  const lastWakeAtRef = useRef(0);
+  const wakeNoSpeechTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onDeviceSttUnavailableRef = useRef(false);
   const [smsAnalysis, setSmsAnalysis] = useState<SmsAnalysisState>(null);
   const [safeNumberOffer, setSafeNumberOffer] = useState<SafeNumberOffer>(null);
   const [pendingNotificationIntent, setPendingNotificationIntent] = useState<
@@ -1083,11 +1095,20 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       ensureForegroundListeningService();
     }
 
+    // Home-screen command listening: a short command must finalize quickly. The old
+    // 15 s silence window meant "Pause suno" only reached the matcher 15 s later (or
+    // never, if anything else was said meanwhile). Calls keep the long window.
+    const isCommandListening = !withForegroundService && !liveSessionRef.current;
+    const onDevice = s.preferOnDeviceStt && !onDeviceSttUnavailableRef.current;
     const androidIntentOptions: Record<string, unknown> = {
-      EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 15000,
-      EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 5000,
+      EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: isCommandListening ? 1500 : 15000,
+      EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: isCommandListening ? 1000 : 5000,
       EXTRA_MASK_OFFENSIVE_WORDS: false,
     };
+    console.log(
+      `[WAKE] recognizer start lang=${primaryLocale} onDevice=${onDevice} ` +
+        `commandMode=${isCommandListening} call=${Boolean(liveSessionRef.current)}`
+    );
 
     // EXTRA_ENABLE_LANGUAGE_SWITCH / EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES exist from
     // API 34 (Android 14, SpeechRecognizer language switching). Below 34 the recognizer
@@ -1106,9 +1127,11 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       interimResults: true,
       continuous: true,
       maxAlternatives: 2,
-      requiresOnDeviceRecognition: s.preferOnDeviceStt,
+      requiresOnDeviceRecognition: onDevice,
       contextualStrings: [
         'Pause',
+        'Pause suno',
+        'Pause listen',
         'suno',
         'kaat do',
         'report karo',
@@ -2785,6 +2808,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
 
   // Speech recognition event hooks
   useSpeechRecognitionEvent('start', () => {
+    console.log('[WAKE] recognizer started (mic open)');
     setIsListeningMic(true);
     dispatchListening({ type: 'mic_open', now: Date.now() });
     startListeningLevelMonitor();
@@ -2792,6 +2816,20 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
 
   useSpeechRecognitionEvent('volumechange', (event) => {
     const val = typeof event.value === 'number' ? event.value : -2;
+    // Android reports roughly -2 (silence) .. 10 (loud). Log once a second, refresh
+    // the dev line at most 4x a second.
+    const level = Math.max(0, Math.min(1, (val + 2) / 12));
+    const now = Date.now();
+    const w = wakeLevelRef.current;
+    w.last = level;
+    if (now - w.loggedAt >= 1000) {
+      w.loggedAt = now;
+      console.log(`[WAKE] input level=${val.toFixed(1)} (${level.toFixed(2)})`);
+    }
+    if (now - w.uiAt >= 250) {
+      w.uiAt = now;
+      setWakeDebug((prev) => (Math.abs(prev.level - level) < 0.02 ? prev : { ...prev, level }));
+    }
     const isRealCall =
       liveSessionRef.current?.mode === 'real' &&
       (callSnapshot.callState === 'offhook' ||
@@ -2831,9 +2869,47 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     const text = top.transcript.trim();
     const confidence = typeof top.confidence === 'number' ? top.confidence : 0.85;
 
+    console.log(
+      `[WAKE] heard ${event.isFinal ? 'final' : 'interim'} conf=${confidence.toFixed(2)} text="${text}"`
+    );
+    if (text) {
+      setWakeDebug((prev) => (prev.heard === text ? prev : { ...prev, heard: text }));
+      setWakeNoSpeechHint(false);
+      if (wakeNoSpeechTimerRef.current) {
+        clearTimeout(wakeNoSpeechTimerRef.current);
+        wakeNoSpeechTimerRef.current = null;
+      }
+    }
+
     // Half-duplex: drop anything heard while Pause speaks (and 700 ms after), or that
     // repeats a line Pause spoke in the last 10 s.
-    if (text && selfEchoGuard.shouldIgnore(text)) return;
+    if (text && selfEchoGuard.shouldIgnore(text)) {
+      console.log('[WAKE] matcher skipped: Pause own voice');
+      return;
+    }
+
+    // Home screen (no call): "Pause suno" / "Pause listen" starts protection as soon as
+    // it is heard, on an interim result too, so the user does not wait for silence.
+    if (!liveSessionRef.current && dialogStateRef.current === 'idle' && text) {
+      const wake = matchWakePhrase(text);
+      // A lone "pause" / "listen" may be the start of another command ("Pause, report
+      // karo"), so it only counts once the result is final.
+      const loneWord = wake.normalized.split(' ').length === 1;
+      console.log(`[WAKE] matcher result=${wake.kind} normalized="${wake.normalized}"`);
+      if (wake.matched && (event.isFinal || !loneWord)) {
+        const now = Date.now();
+        if (now - lastWakeAtRef.current > 3000) {
+          lastWakeAtRef.current = now;
+          setLastHeardCommand(text);
+          // Release the command recognizer before the call session opens its own capture.
+          stopAsrLoop();
+          setTimeout(() => {
+            void executeIntent('suno', text);
+          }, 350);
+        }
+        return;
+      }
+    }
 
     // Low-confidence & noise detector during active listening.
     if (liveSessionRef.current?.mode === 'real') {
@@ -2950,6 +3026,23 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   });
 
   useSpeechRecognitionEvent('error', (event) => {
+    console.log(`[WAKE] recognizer error=${event.error} message=${event.message ?? ''}`);
+    // "Prefer on-device STT" without the offline language pack fails on every start and
+    // the restart loop then hears nothing at all. Fall back to the normal recognizer.
+    if (
+      (event.error === 'language-not-supported' || event.error === 'service-not-allowed') &&
+      settingsRef.current.preferOnDeviceStt &&
+      !onDeviceSttUnavailableRef.current
+    ) {
+      onDeviceSttUnavailableRef.current = true;
+      console.log('[WAKE] on-device recognizer unavailable; retrying with the standard recognizer');
+      if (keepAsrAliveRef.current) {
+        setTimeout(() => {
+          if (keepAsrAliveRef.current) startAsrSession(Boolean(liveSessionRef.current?.mode === 'real'));
+        }, 320);
+      }
+      return;
+    }
     if (
       event.error === 'not-allowed' ||
       event.error === 'service-not-allowed' ||
@@ -2988,7 +3081,12 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   });
 
   useSpeechRecognitionEvent('end', () => {
+    console.log(`[WAKE] recognizer ended keepAlive=${keepAsrAliveRef.current}`);
     setIsListeningMic(false);
+    if (!keepAsrAliveRef.current && wakeNoSpeechTimerRef.current) {
+      clearTimeout(wakeNoSpeechTimerRef.current);
+      wakeNoSpeechTimerRef.current = null;
+    }
     if (keepAsrAliveRef.current) {
       asrRestartTimerRef.current = setTimeout(() => {
         if (keepAsrAliveRef.current) {
@@ -3009,6 +3107,12 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     const prompts = getPrompts(lang);
     const isSimple = s.uiMode === 'simple';
 
+    setWakeNoSpeechHint(false);
+    if (wakeNoSpeechTimerRef.current) {
+      clearTimeout(wakeNoSpeechTimerRef.current);
+      wakeNoSpeechTimerRef.current = null;
+    }
+
     if (isListeningMic) {
       playStopListeningCues();
       stopAsrLoop();
@@ -3019,6 +3123,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     }
 
     const perms = await requestAllPermissions(lang, isSimple);
+    console.log(`[WAKE] mic permission=${perms.mic ? 'granted' : 'denied'}`);
     if (!perms.mic) {
       dispatchListening({
         type: 'error',
@@ -3030,6 +3135,14 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     updateSettings({ pauseEnabled: true, permissionsExplained: true });
     playStartListeningCues();
     startAsrSession(false);
+    // Nothing heard for 8 s: say so; the mic button always works.
+    wakeNoSpeechTimerRef.current = setTimeout(() => {
+      wakeNoSpeechTimerRef.current = null;
+      if (!liveSessionRef.current) {
+        console.log('[WAKE] no speech for 8 s');
+        setWakeNoSpeechHint(true);
+      }
+    }, WAKE_NO_SPEECH_MS);
   }, [
     dispatchListening,
     isCallAudioActive,
@@ -3769,6 +3882,8 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       triggerAiKeyNotSetBanner,
       sttConfigured,
       inCallPendingCommand,
+      wakeDebug,
+      wakeNoSpeechHint,
       confirmInCallCommand,
       cancelInCallCommand,
       vapidPublicKey,
@@ -3877,6 +3992,8 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       triggerAiKeyNotSetBanner,
       sttConfigured,
       inCallPendingCommand,
+      wakeDebug,
+      wakeNoSpeechHint,
       confirmInCallCommand,
       cancelInCallCommand,
       vapidPublicKey,
