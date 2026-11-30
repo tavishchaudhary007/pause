@@ -1164,7 +1164,7 @@ test('every listening state has a Hindi and English label so motion is never the
   assert.equal(getListeningLabel('error', 'en'), "Mic isn't working");
 });
 
-test('background call card scores partial speech, handles actions and saves the matching call before Details', async () => {
+test('background call card scores confirmed partial speech, handles actions and saves the matching call before Details', async () => {
   const { compileFunction } = await import('node:vm');
   const ts = require('typescript');
   const source = fs.readFileSync('src/services/overlayCallTask.ts', 'utf8');
@@ -1173,7 +1173,7 @@ test('background call card scores partial speech, handles actions and saves the 
   }).outputText;
   const phrase = 'Aapka KYC expire ho gaya hai, OTP batayiye';
   const events = [
-    ['chunk', 'first.wav'], ['safe', ''], ['route', ''], ['chunk', 'second.wav'],
+    ['chunk', 'first.wav'], ['chunk', 'first.wav'], ['safe', ''], ['route', ''], ['chunk', 'second.wav'],
     ['hangup_guide', ''], ['family', ''], ['report', ''], ['end', 'call_ended'],
   ];
   const updates = [], deleted = [], history = new Map(), opened = [];
@@ -1219,9 +1219,11 @@ test('background call card scores partial speech, handles actions and saves the 
     return mocks[name];
   }, task);
   await task.runOverlayCall({ id: 'current', startedAt: 1000, number: 'unknown' });
-  assert.equal(updates[0].tier, 'red');
-  assert.equal(updates[1].tier, 'safe');
-  assert.deepEqual(deleted, ['first.wav', 'second.wav']);
+  // One interim alone never scores; the same rule in two interims does.
+  assert.equal(updates[0].tier, 'safe');
+  assert.equal(updates[1].tier, 'red');
+  assert.equal(updates[2].tier, 'safe');
+  assert.deepEqual(deleted, ['first.wav', 'first.wav', 'second.wav']);
   assert.equal(stored.entries.length, 1);
   assert.equal(stored.callId, 'current');
   assert.equal(alerts, 1);

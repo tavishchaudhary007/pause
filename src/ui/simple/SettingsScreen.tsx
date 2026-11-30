@@ -13,6 +13,7 @@ import { hasExplicitDisplayName } from '../../storage/profileModel';
 import { usePauseTheme } from '../../theme/pauseTheme';
 import { useSystemInsets } from '../../theme/useSystemInsets';
 import type { ContactRelation } from '../../types/pause';
+import { OfflineModelsRow } from '../shared/OfflineModelsRow';
 import { PinLockModal } from '../shared/PinLockModal';
 
 export function SettingsScreen() {
@@ -363,6 +364,7 @@ export function SettingsScreen() {
             onValueChange={(v) => updateSettings({ preferOnDeviceStt: v })}
           />
         </View>
+        <OfflineModelsRow isHi={isHi} />
         <View style={styles.switchRow}>
           <Text style={[styles.switchLabel, { color: colors.ink }, font('body', settings.language)]}>
             {isHi ? 'बेहतर उच्चारण पहचान (Sarvam)' : 'Better accent recognition (Sarvam)'}

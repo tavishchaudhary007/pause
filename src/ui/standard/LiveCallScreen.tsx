@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { X } from 'lucide-react-native';
 import { AiOfflineBanner } from '../../components/AiOfflineBanner';
+import { InCallCommandConfirm } from '../shared/InCallCommandConfirm';
 import { FlaggedTranscriptText } from '../../components/FlaggedTranscriptText';
 import { ListeningOrb } from '../../components/ListeningOrb';
 import {
@@ -139,6 +140,7 @@ export function LiveCallScreen() {
           </Text>
         </View>
       )}
+      <InCallCommandConfirm />
       {sttFallbackBanner ? (
         <View style={[styles.bannerNote, { borderColor: colors.hairline, borderLeftColor: colors.careful }]}>
           <Text style={[styles.bannerText, { color: colors.muted }, font('body', settings.language)]}>

@@ -21,6 +21,7 @@
     "src/engine/audioFormat.ts",
     "src/engine/keywordSpotting.ts",
     "src/engine/overlayPipeline.ts",
+    "src/engine/callSafety.ts",
     "src/engine/voiceCommands.ts",
     "src/engine/modeHelpers.ts",
     "src/engine/navigationHistory.ts",

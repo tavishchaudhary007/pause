@@ -2,6 +2,7 @@ import React from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { AiOfflineBanner } from '../../components/AiOfflineBanner';
 import { FlaggedTranscriptText } from '../../components/FlaggedTranscriptText';
+import { InCallCommandConfirm } from '../shared/InCallCommandConfirm';
 import { ListeningOrb } from '../../components/ListeningOrb';
 import {
   AnimatedDangerSurface,
@@ -183,6 +184,7 @@ export function LiveCallScreen() {
 
         <AiOfflineBanner />
 
+        <InCallCommandConfirm />
         {sttFallbackBanner ? (
           <View style={[styles.noticeRow, { borderColor: colors.ink, borderLeftColor: colors.careful }]}>
             <Text style={[styles.noticeText, { color: colors.ink }, font('body', settings.language)]}>

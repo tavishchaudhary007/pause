@@ -15,6 +15,7 @@ import {
 } from './keywordSpotting';
 import { evaluateAccessibilityFlatMic } from './modeHelpers';
 import { computeRiskEvaluation, shouldTriggerOneSidedDigitAlert } from './riskEngine';
+import { createInterimRuleConfirmer, createRiskRatchet, selfEchoGuard } from './callSafety';
 
 export type OverlayStage =
   | 'call_event'
@@ -145,7 +146,7 @@ export function dbToLevel(db: number): number {
  * the meter for ~10s of consistently low confidence avoids a score that jumps on noise,
  * and the card shows "frozen" instead of looking stuck.
  */
-export const OVERLAY_LOW_CONFIDENCE = 0.35;
+export const OVERLAY_LOW_CONFIDENCE = 0.4;
 export const OVERLAY_FROZEN_AFTER_MS = 10_000;
 
 export function cleanOverlayText(text: string): string {
@@ -189,6 +190,10 @@ export function createOverlayPipeline(params: {
     matchedRuleIds: [] as string[],
   };
   const levelWindow = { startedAt: null as number | null, count: 0, minDb: 0, maxDb: -90 };
+  const ratchet = createRiskRatchet();
+  const lockedOneSided = params.route !== 'speaker';
+  const interimConfirmer = createInterimRuleConfirmer();
+  let partialConfirmed = false;
 
   const stages = Object.fromEntries(
     OVERLAY_STAGES.map((stage) => [stage, { ok: false, detail: 'waiting', updatedAt: now() }])
@@ -200,19 +205,28 @@ export function createOverlayPipeline(params: {
 
   const activeEntries = () => (partial ? [...entries, partial] : entries);
 
-  function evaluate(): OverlayUpdate {
-    // The meter is frozen whenever it cannot be trusted: a flat/can't-hear capture or a
-    // sustained low-confidence stretch. Holding the last score beats guessing.
-    const meterFrozen = frozen || cantHear;
-    risk = computeRiskEvaluation({
-      entries: activeEntries(),
+  const scoreFor = (list: TranscriptEntry[], meterFrozen: boolean) => {
+    // Route lock: the scoring mode is fixed once per call from the starting route, so
+    // speaker/earpiece toggling cannot flip between two-sided and one-sided caps.
+    return computeRiskEvaluation({
+      entries: list,
       ignoredRuleIds,
       llmResult: null,
       falseAlarmPenalty: penalty,
       frozen: meterFrozen,
-      previousRisk: risk.finalRisk,
-      oneSided: route !== 'speaker',
+      previousRisk: ratchet.value(),
+      oneSided: lockedOneSided,
     });
+  };
+
+  function evaluate(): OverlayUpdate {
+    // The meter is frozen whenever it cannot be trusted: a flat/can't-hear capture or a
+    // sustained low-confidence stretch. Holding the last score beats guessing.
+    const meterFrozen = frozen || cantHear;
+    // Interim text only counts once its new rules were confirmed by a second interim.
+    const scored = partial && partialConfirmed ? activeEntries() : entries;
+    const computed = scoreFor(scored, meterFrozen);
+    risk = { ...computed, finalRisk: ratchet.apply(computed.finalRisk) };
     const tier = tierFor(risk.finalRisk);
     markStage(
       'scoring',
@@ -230,7 +244,8 @@ export function createOverlayPipeline(params: {
           ? 'आवाज़ की जांच उपलब्ध नहीं है।'
           : 'Audio analysis unavailable.'
         : risk.reasons[0] ?? '',
-      cantHear,
+      // Low-confidence stretches show the same "can't hear the caller clearly" card.
+      cantHear: cantHear || frozen,
       frozen: meterFrozen,
       level,
       detectedLanguage: detectLanguageEvidence(entries.map((e) => e.text)),
@@ -271,29 +286,47 @@ export function createOverlayPipeline(params: {
     const kwText = keywordText(hits);
     const altWithKeywords = [alt, kwText].filter(Boolean).join(' ').trim();
 
-    if (primary || altWithKeywords) {
+    // Pause's own voice / earcons picked up by the mic are never scored.
+    const selfEcho = Boolean(primary || alt) && selfEchoGuard.shouldIgnore(`${primary} ${alt}`);
+    if (selfEcho) {
+      markStage('transcript', true, `ignored own voice: ${primary || alt}`);
+    }
+
+    if ((primary || altWithKeywords) && !selfEcho) {
       lastPrimaryText = primary || lastPrimaryText;
       if (altWithKeywords) lastAltText = altWithKeywords;
+      const confidence = input.confidence ?? 0.9;
+      markStage('transcript', true, `${final ? 'final' : 'partial'}: ${primary || altWithKeywords}`);
+      if (confidence < OVERLAY_LOW_CONFIDENCE) {
+        // Low-confidence text is shown but never scored. After ~10s of it the card
+        // says it cannot hear the caller clearly.
+        lowConfidenceSince ??= now();
+        if (now() - lowConfidenceSince >= OVERLAY_FROZEN_AFTER_MS) frozen = true;
+        unavailable = false;
+        return evaluate();
+      }
+      lowConfidenceSince = null;
+      frozen = false;
       partial = {
         id: partial?.id ?? String(entries.length),
         timestamp: partial?.timestamp ?? now(),
         text: primary,
         altText: altWithKeywords || undefined,
-        confidence: input.confidence ?? 0.9,
+        confidence,
         isFinal: final,
         matchedRuleIds: [],
         markedSafe: false,
       };
-      markStage('transcript', true, `${final ? 'final' : 'partial'}: ${primary || altWithKeywords}`);
-      const confidence = input.confidence ?? 0.9;
-      if (confidence < OVERLAY_LOW_CONFIDENCE) {
-        // Hold the meter only after ~10s of sustained low confidence, so one noisy
-        // chunk cannot pin a score that a clear phrase would otherwise raise.
-        lowConfidenceSince ??= now();
-        if (now() - lowConfidenceSince >= OVERLAY_FROZEN_AFTER_MS) frozen = true;
+      if (final) {
+        interimConfirmer.reset();
+        partialConfirmed = false;
       } else {
-        lowConfidenceSince = null;
-        frozen = false;
+        const finalsOnly = new Set(scoreFor(entries, false).matchedRuleIds);
+        const newIds = scoreFor([...entries, partial], false).matchedRuleIds.filter(
+          (id) => !finalsOnly.has(id)
+        );
+        const confirmed = interimConfirmer.confirm(newIds);
+        partialConfirmed = confirmed.length === newIds.length;
       }
       // Hearing something proves audio is flowing: clear any can't-hear state and
       // restart the flat-level window instead of leaving the card frozen.
@@ -348,6 +381,9 @@ export function createOverlayPipeline(params: {
   function markSafe(): OverlayUpdate {
     risk.matchedRuleIds.forEach((id) => ignoredRuleIds.add(id));
     penalty += 30;
+    // The only path down: accept the lower score once, then ratchet from there.
+    const scored = partial && partialConfirmed ? activeEntries() : entries;
+    ratchet.resetTo(scoreFor(scored, false).finalRisk);
     return evaluate();
   }
 

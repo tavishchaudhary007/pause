@@ -1,4 +1,5 @@
 import { createAudioPlayer, type AudioPlayer } from 'expo-audio';
+import { selfEchoGuard } from '../engine/callSafety';
 
 /**
  * Two very short bundled earcons (< 300 ms, soft): a rising tone when listening
@@ -7,9 +8,14 @@ import { createAudioPlayer, type AudioPlayer } from 'expo-audio';
 let startPlayer: AudioPlayer | null = null;
 let stopPlayer: AudioPlayer | null = null;
 
+/** Earcons are < 300 ms; mute recognizers for that plus the 700 ms tail. */
+const EARCON_MS = 300;
+
 function play(player: AudioPlayer | null): void {
   if (!player) return;
   try {
+    selfEchoGuard.startSpeaking();
+    setTimeout(() => selfEchoGuard.stopSpeaking(), EARCON_MS);
     void player.seekTo(0);
     player.play();
   } catch {

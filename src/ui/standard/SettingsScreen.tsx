@@ -12,6 +12,7 @@ import { triggerLightHaptic } from '../../services/haptics';
 import { hasExplicitDisplayName } from '../../storage/profileModel';
 import { usePauseTheme } from '../../theme/pauseTheme';
 import type { ContactRelation } from '../../types/pause';
+import { OfflineModelsRow } from '../shared/OfflineModelsRow';
 import { PinLockModal } from '../shared/PinLockModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { OverlayExplainModal } from './components/OverlayExplainModal';
@@ -866,6 +867,7 @@ export function SettingsScreen() {
             onValueChange={(v) => updateSettings({ preferOnDeviceStt: v })}
           />
         </View>
+        <OfflineModelsRow isHi={isHi} />
         <View style={[styles.divider, { backgroundColor: colors.hairline }]} />
         <View style={styles.switchRow}>
           <View style={styles.switchCol}>

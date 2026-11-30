@@ -46,7 +46,10 @@ export function evaluateAccessibilityFlatMic(params: {
 export function selectRealCallChunkEngine(params: {
   isOnline: boolean;
   workerUrl: string;
+  /** Settings "Prefer on-device offline STT": real-call chunks go to Vosk. */
+  preferOffline?: boolean;
 }): 'sarvam' | 'vosk' {
+  if (params.preferOffline) return 'vosk';
   return params.isOnline && params.workerUrl.trim().length > 0 ? 'sarvam' : 'vosk';
 }
 

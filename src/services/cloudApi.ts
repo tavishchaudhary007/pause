@@ -449,8 +449,11 @@ export async function transcribeAudioChunkWithWorker(params: {
             : 'audio/mp4';
 
     const form = new FormData();
+    // Native WAV chunks arrive as bare paths; React Native's uploader needs a URI scheme
+    // or it cannot read the file.
+    const uploadUri = params.audioUri.startsWith('/') ? `file://${params.audioUri}` : params.audioUri;
     form.append('file', {
-      uri: params.audioUri,
+      uri: uploadUri,
       name: `chunk.${ext}`,
       type: mimeType,
     } as unknown as Blob);

@@ -46,6 +46,14 @@ import {
   type SttFallbackReason,
 } from '../engine/modeHelpers';
 import {
+  createInCallCommandGate,
+  createInterimRuleConfirmer,
+  createRiskRatchet,
+  selfEchoGuard,
+  smoothAiRisk,
+  type InCallIntent,
+} from '../engine/callSafety';
+import {
   popBackScreen,
   pushNavScreen,
 } from '../engine/navigationHistory';
@@ -312,6 +320,10 @@ type PauseContextValue = {
   aiKeyNotSetBanner: boolean;
   triggerAiKeyNotSetBanner: () => void;
   sttConfigured: boolean;
+  /** A call-audio "Kaat do" / "Ye asli hai" waiting for a tap or a second "haan". */
+  inCallPendingCommand: InCallIntent | null;
+  confirmInCallCommand: () => Promise<void>;
+  cancelInCallCommand: () => void;
   vapidPublicKey: string;
   webSpeechAvailable: boolean;
   webVoiceFallbackOpen: boolean;
@@ -507,6 +519,13 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   const ignoredRuleIdsRef = useRef<Set<string>>(new Set());
   const falseAlarmPenaltyRef = useRef(0);
   const llmResultRef = useRef<LlmAnalysisResult | null>(null);
+  // Per-call stability state (see engine/callSafety.ts).
+  const callRatchetRef = useRef(createRiskRatchet());
+  const ratchetResetPendingRef = useRef(false);
+  const interimConfirmerRef = useRef(createInterimRuleConfirmer());
+  const lockedOneSidedRef = useRef<boolean | null>(null);
+  const inCallGateRef = useRef(createInCallCommandGate());
+  const [inCallPendingCommand, setInCallPendingCommand] = useState<InCallIntent | null>(null);
   const lastWarnTierRef = useRef<'none' | 'yellow' | 'red'>('none');
   const waitingForRealCallEndRef = useRef(false);
   const familyAlertSentForSessionRef = useRef(false);
@@ -1144,17 +1163,51 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   const recalculateAndWarn = useCallback(
     async (nextEntries: TranscriptEntry[]) => {
       const session = liveSessionRef.current;
-      const isOneSided = Boolean(session?.mode === 'real' && audioRouteRef.current !== 'speaker');
+      const isRealCall = session?.mode === 'real';
+      // Route lock: the first route of a real call fixes the scoring mode, so
+      // speaker/earpiece toggling cannot flip caps mid-call.
+      if (isRealCall && lockedOneSidedRef.current === null) {
+        lockedOneSidedRef.current = audioRouteRef.current !== 'speaker';
+      }
+      const isOneSided = Boolean(isRealCall && lockedOneSidedRef.current);
 
-      const evalResult = computeRiskEvaluation({
+      const baseParams = {
         entries: nextEntries,
         ignoredRuleIds: ignoredRuleIdsRef.current,
-        llmResult: llmResultRef.current,
         falseAlarmPenalty: falseAlarmPenaltyRef.current,
         frozen: riskFrozenRef.current,
         previousRisk: riskScoreRef.current,
         oneSided: isOneSided,
-      });
+      };
+      // AI may only raise the local score, and one AI jump of 30+ points with no
+      // local rule behind it is ignored.
+      let llmForScore = llmResultRef.current;
+      if (isRealCall && llmForScore) {
+        const local = computeRiskEvaluation({ ...baseParams, llmResult: null });
+        const accepted = smoothAiRisk({
+          aiRisk: llmForScore.risk,
+          localScore: local.finalRisk,
+          localRuleMatched: local.matchedRuleIds.length > 0,
+        });
+        if (accepted === null) llmForScore = null;
+      }
+      const computedEval = computeRiskEvaluation({ ...baseParams, llmResult: llmForScore });
+      let evalResult = computedEval;
+      if (isRealCall) {
+        // Ratchet: within one call the shown score only rises; mark safe resets it once.
+        const shown = ratchetResetPendingRef.current
+          ? callRatchetRef.current.resetTo(computedEval.finalRisk)
+          : callRatchetRef.current.apply(computedEval.finalRisk);
+        ratchetResetPendingRef.current = false;
+        if (shown !== computedEval.finalRisk) {
+          evalResult = {
+            ...computedEval,
+            finalRisk: shown,
+            scamType: scamTypeRef.current !== 'none' ? scamTypeRef.current : computedEval.scamType,
+            reasons: computedEval.reasons.length > 0 ? computedEval.reasons : reasonsRef.current,
+          };
+        }
+      }
 
       setRiskScore(evalResult.finalRisk);
       setScamType(evalResult.scamType);
@@ -1479,10 +1532,15 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       falseAlarmPenalty: falseAlarmPenaltyRef.current,
       frozen: riskFrozenRef.current,
       previousRisk: riskScoreRef.current,
-      oneSided: Boolean(liveSessionRef.current?.mode === 'real' && audioRouteRef.current !== 'speaker'),
+      oneSided: Boolean(
+        liveSessionRef.current?.mode === 'real' &&
+          (lockedOneSidedRef.current ?? audioRouteRef.current !== 'speaker')
+      ),
     });
     lastWarnTierRef.current = nextEval.finalRisk >= 70 ? 'red' : nextEval.finalRisk >= 40 ? 'yellow' : 'none';
 
+    // Mark safe is the only way the call score may go down.
+    ratchetResetPendingRef.current = true;
     void recalculateAndWarn(updated);
 
     if (s.uiMode === 'simple') {
@@ -1736,6 +1794,12 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   }, [navigate]);
 
   const resetCallBuffers = useCallback((session: LiveCallSession) => {
+    callRatchetRef.current = createRiskRatchet();
+    ratchetResetPendingRef.current = false;
+    interimConfirmerRef.current = createInterimRuleConfirmer();
+    lockedOneSidedRef.current = null;
+    inCallGateRef.current = createInCallCommandGate();
+    setInCallPendingCommand(null);
     ignoredRuleIdsRef.current = new Set();
     falseAlarmPenaltyRef.current = 0;
     llmResultRef.current = null;
@@ -1825,11 +1889,14 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
         const previousText = entriesRef.current[entriesRef.current.length - 1]?.text ?? '';
         const freshTranscript = dedupeOverlappingTranscript(previousText, res.transcript ?? '');
 
-        if (freshTranscript && liveSessionRef.current?.mode === 'real') {
-          const wake = parseWakeWordStart(freshTranscript);
-          if (wake.startsWithWakeWord && handleUserVoiceUtteranceRef.current) {
+        if (
+          freshTranscript &&
+          liveSessionRef.current?.mode === 'real' &&
+          !selfEchoGuard.shouldIgnore(freshTranscript)
+        ) {
+          // In-call gate only (never a wake-word toggle); the text is still scored.
+          if (handleUserVoiceUtteranceRef.current) {
             void handleUserVoiceUtteranceRef.current(freshTranscript, 0.92);
-            return;
           }
 
           const matches = matchRulesInText(freshTranscript, ignoredRuleIdsRef.current);
@@ -1936,14 +2003,14 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     async (transcriptText: string, confidence = 0.9, altTranscript?: string) => {
       const clean = transcriptText.trim();
       if (!clean || liveSessionRef.current?.mode !== 'real') return;
+      if (selfEchoGuard.shouldIgnore(`${clean} ${altTranscript ?? ''}`)) return;
 
-      const wake = parseWakeWordStart(clean);
-      if (wake.startsWithWakeWord && handleUserVoiceUtteranceRef.current) {
+      // In-call gate only (never a wake-word toggle); the text is still scored.
+      if (handleUserVoiceUtteranceRef.current) {
         void handleUserVoiceUtteranceRef.current(clean, confidence);
-        return;
       }
 
-      const isOneSided = audioRouteRef.current !== 'speaker';
+      const isOneSided = Boolean(lockedOneSidedRef.current ?? audioRouteRef.current !== 'speaker');
       const alt = altTranscript?.trim();
       // Union both Vosk models' matches; either model catching the phrase counts.
       const matches = matchRulesInTexts(
@@ -1979,6 +2046,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
         const preferred = selectRealCallChunkEngine({
           isOnline: isOnlineRef.current,
           workerUrl: s.workerUrl,
+          preferOffline: s.preferOnDeviceStt,
         });
 
         let transcript = '';
@@ -2073,9 +2141,27 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       selectRealCallChunkEngine({
         isOnline: isOnlineRef.current,
         workerUrl: settingsRef.current.workerUrl,
+        preferOffline: settingsRef.current.preferOnDeviceStt,
       })
     );
-    void ensureVoskModelsReady();
+    // Never fail silently: say when an offline model is missing (the call below also
+    // starts the download if the APK was built without bundled models).
+    void ensureVoskModelsReady().then((status) => {
+      if (status.hiReady && status.enInReady) return;
+      const lang = settingsRef.current.language;
+      const missing = !status.hiReady
+        ? lang === 'hi'
+          ? 'ऑफ़लाइन हिंदी मॉडल इंस्टॉल नहीं है'
+          : 'Offline Hindi model not installed'
+        : lang === 'hi'
+          ? 'ऑफ़लाइन English मॉडल इंस्टॉल नहीं है'
+          : 'Offline English model not installed';
+      setSttFallbackBanner(
+        lang === 'hi'
+          ? `${missing}। इंटरनेट चालू करके Settings → "ऑफ़लाइन मॉडल डाउनलोड करें" दबाएँ।`
+          : `${missing}. Connect to the internet and tap Settings → "Download offline models".`
+      );
+    });
     return true;
   }, [
     dispatchListening,
@@ -2391,10 +2477,42 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     ]
   );
 
+  /** Tap on the in-call confirm button: runs the pending "Kaat do" / "Ye asli hai". */
+  const confirmInCallCommand = useCallback(async () => {
+    const intent = inCallGateRef.current.confirmByTap();
+    setInCallPendingCommand(null);
+    if (intent) await executeIntent(intent, intent === 'kaat_do' ? 'kaat do' : 'ye asli hai');
+  }, [executeIntent]);
+
+  const cancelInCallCommand = useCallback(() => {
+    inCallGateRef.current.confirmByTap();
+    setInCallPendingCommand(null);
+  }, []);
+
   const handleUserVoiceUtterance = useCallback(
     async (rawText: string, asrConfidence: number) => {
       const text = rawText.trim();
       if (!text) return;
+
+      // During a real call the audio carries the caller too. Wake-word toggles
+      // (suno / ruk jao / band karo) never act from call audio: protection on/off is
+      // button-only. Only exact "Kaat do" / "Ye asli hai" pass, after a confirmation.
+      if (liveSessionRef.current?.mode === 'real') {
+        if (selfEchoGuard.shouldIgnore(text)) return;
+        const gate = inCallGateRef.current.handle({
+          text,
+          isFinal: true,
+          confidence: asrConfidence,
+        });
+        if (gate.action === 'confirm') {
+          vibratePattern([0, 120, 80, 120]);
+          setInCallPendingCommand(gate.intent);
+        } else if (gate.action === 'execute') {
+          setInCallPendingCommand(null);
+          await executeIntent(gate.intent, text);
+        }
+        return;
+      }
 
       const s = settingsRef.current;
       const isSimple = s.uiMode === 'simple';
@@ -2713,6 +2831,10 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     const text = top.transcript.trim();
     const confidence = typeof top.confidence === 'number' ? top.confidence : 0.85;
 
+    // Half-duplex: drop anything heard while Pause speaks (and 700 ms after), or that
+    // repeats a line Pause spoke in the last 10 s.
+    if (text && selfEchoGuard.shouldIgnore(text)) return;
+
     // Low-confidence & noise detector during active listening.
     if (liveSessionRef.current?.mode === 'real') {
       if (confidence >= 0 && confidence < 0.65) {
@@ -2749,31 +2871,46 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
 
     if (!event.isFinal) {
       if (liveSessionRef.current?.mode === 'real') {
-        const isOneSided = audioRouteRef.current !== 'speaker';
+        const isOneSided = Boolean(lockedOneSidedRef.current ?? audioRouteRef.current !== 'speaker');
         setInterimTranscript(text);
-        const previewEntry: TranscriptEntry = {
-          id: 'interim',
-          timestamp: Date.now(),
-          text,
-          confidence,
-          isFinal: false,
-          matchedRuleIds: matchRulesInText(text, ignoredRuleIdsRef.current, isOneSided).map(
-            (m) => m.id
-          ),
-          markedSafe: false,
-        };
-        void recalculateAndWarn([...entriesRef.current, previewEntry]);
+        const interimRuleIds = matchRulesInText(text, ignoredRuleIdsRef.current, isOneSided).map(
+          (m) => m.id
+        );
+        // One misheard interim word must not spike the score: an interim rule counts
+        // only after it shows up in two consecutive interims. Low-confidence text never scores.
+        const scoredIds = new Set(entriesRef.current.flatMap((e) => e.matchedRuleIds));
+        const newIds = interimRuleIds.filter((id) => !scoredIds.has(id));
+        const confirmed = interimConfirmerRef.current.confirm(newIds);
+        if (newIds.length > 0 && confirmed.length === newIds.length && !(confidence >= 0 && confidence < 0.4)) {
+          const previewEntry: TranscriptEntry = {
+            id: 'interim',
+            timestamp: Date.now(),
+            text,
+            confidence,
+            isFinal: false,
+            matchedRuleIds: interimRuleIds,
+            markedSafe: false,
+          };
+          void recalculateAndWarn([...entriesRef.current, previewEntry]);
+        }
       }
       return;
     }
 
     setInterimTranscript('');
+    interimConfirmerRef.current.reset();
     if (!text) return;
 
     dispatchListening({ type: 'final_text', now: Date.now() });
     setTimeout(() => {
       dispatchListening({ type: 'processing_done', now: Date.now() });
     }, 900);
+
+    if (liveSessionRef.current?.mode === 'real') {
+      // Call audio: commands go through the in-call gate only, and the text is still scored.
+      void handleUserVoiceUtterance(text, confidence);
+      if (confidence >= 0 && confidence < 0.4) return;
+    }
 
     const wake = parseWakeWordStart(text);
     const awaitingReply = dialogStateRef.current !== 'idle';
@@ -2782,13 +2919,16 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
         ? matchVoiceCommand(wake.remainder || text, confidence)
         : null;
 
-    if (wake.startsWithWakeWord || (awaitingReply && userCmd)) {
+    if (
+      liveSessionRef.current?.mode !== 'real' &&
+      (wake.startsWithWakeWord || (awaitingReply && userCmd))
+    ) {
       void handleUserVoiceUtterance(text, confidence);
       return;
     }
 
     if (liveSessionRef.current?.mode === 'real') {
-      const isOneSided = audioRouteRef.current !== 'speaker';
+      const isOneSided = Boolean(lockedOneSidedRef.current ?? audioRouteRef.current !== 'speaker');
       const matches = matchRulesInText(text, ignoredRuleIdsRef.current, isOneSided);
       const entry: TranscriptEntry = {
         id: `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -3628,6 +3768,9 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       aiKeyNotSetBanner,
       triggerAiKeyNotSetBanner,
       sttConfigured,
+      inCallPendingCommand,
+      confirmInCallCommand,
+      cancelInCallCommand,
       vapidPublicKey,
       webSpeechAvailable,
       webVoiceFallbackOpen,
@@ -3733,6 +3876,9 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       aiKeyNotSetBanner,
       triggerAiKeyNotSetBanner,
       sttConfigured,
+      inCallPendingCommand,
+      confirmInCallCommand,
+      cancelInCallCommand,
       vapidPublicKey,
       webSpeechAvailable,
       webVoiceFallbackOpen,

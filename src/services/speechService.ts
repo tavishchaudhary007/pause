@@ -2,6 +2,7 @@ import { createAudioPlayer, type AudioPlayer } from 'expo-audio';
 import * as Speech from 'expo-speech';
 import { Platform } from 'react-native';
 import type { AppLanguage } from '../types/pause';
+import { selfEchoGuard } from '../engine/callSafety';
 
 let cachedVoices: Speech.Voice[] = [];
 let chimePlayer: AudioPlayer | null = null;
@@ -39,7 +40,7 @@ function clampSpeechText(text: string): string {
 async function speakUtterance(
   rawText: string,
   locale: 'hi-IN' | 'en-IN',
-  options: { rate: number; pitch: number; interrupt?: boolean; onDone?: () => void }
+  options: { rate: number; pitch: number; interrupt?: boolean; onDone?: () => void; echoGuard?: boolean }
 ): Promise<void> {
   const text = clampSpeechText(rawText);
   if (!text) {
@@ -64,9 +65,12 @@ async function speakUtterance(
     let settled = false;
     let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
+    // Half-duplex: recognizers ignore input while Pause speaks and for 700 ms after.
+    if (options.echoGuard) selfEchoGuard.startSpeaking(text);
     const finish = () => {
       if (settled) return;
       settled = true;
+      if (options.echoGuard) selfEchoGuard.stopSpeaking();
       if (fallbackTimer) {
         clearTimeout(fallbackTimer);
         fallbackTimer = null;
@@ -112,6 +116,7 @@ export async function speakCalmly(
     pitch: options?.pitch ?? 1.0,
     interrupt: options?.interrupt,
     onDone: options?.onDone,
+    echoGuard: true,
   });
 }
 
