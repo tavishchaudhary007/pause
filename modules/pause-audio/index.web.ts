@@ -6,10 +6,38 @@ export type VoskModelsStatus = {
   enInReady: boolean;
 };
 
+export type KeywordHit = {
+  term: string;
+  confidence: number;
+  lang?: string;
+};
+
+export type AudioFormatInfo = {
+  source?: string;
+  sampleRate?: number;
+  channels?: number;
+  bitsPerSample?: number;
+  encoding?: string;
+  recognizerRate?: number;
+};
+
+export type DebugAudioFile = {
+  path: string;
+  name: string;
+  sizeBytes: number;
+  modifiedAt: number;
+  ageMs: number;
+  expiresInMs: number;
+};
+
 export type OfflineTranscriptionResult = {
   transcript: string;
+  altTranscript?: string;
+  confidence?: number;
   engine: 'vosk';
   modelLang: string;
+  keywordHits?: KeywordHit[];
+  format?: AudioFormatInfo;
 };
 
 export type CallOverlayAction =
@@ -73,6 +101,22 @@ export function updateOverlayStatus(
 }
 
 export function deleteChunkFile(_path: string): boolean {
+  return false;
+}
+
+export function setDebugAudioCapture(_enabled: boolean): boolean {
+  return false;
+}
+
+export function isDebugAudioCaptureEnabled(): boolean {
+  return false;
+}
+
+export function listDebugAudioFiles(): DebugAudioFile[] {
+  return [];
+}
+
+export function shareDebugAudio(): boolean {
   return false;
 }
 
@@ -175,7 +219,14 @@ export function updateCallOverlay(_options: {
   scamTypeLabel: string;
   topReason: string;
   route: AudioRoute;
+  cantHear?: boolean;
+  frozen?: boolean;
+  level?: number;
 }): boolean {
+  return false;
+}
+
+export function injectOverlayTranscript(_text: string): boolean {
   return false;
 }
 

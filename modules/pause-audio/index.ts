@@ -10,6 +10,9 @@ export type VoskModelsStatus = {
 
 export type OfflineTranscriptionResult = {
   transcript: string;
+  /** Second model's transcript of the same audio (dual Hindi + Indian English Vosk). */
+  altTranscript?: string;
+  confidence?: number;
   engine: 'vosk';
   modelLang: string;
 };
@@ -34,7 +37,41 @@ export type LastIncomingCallInfo = {
 };
 
 type CaptureEvent = { kind: string; value: string };
-type StreamingResult = { available: boolean; text?: string; final?: boolean };
+export type KeywordHit = {
+  term: string;
+  confidence: number;
+  lang?: string;
+};
+
+export type AudioFormatInfo = {
+  source?: string;
+  sampleRate?: number;
+  channels?: number;
+  bitsPerSample?: number;
+  encoding?: string;
+  recognizerRate?: number;
+};
+
+export type DebugAudioFile = {
+  path: string;
+  name: string;
+  sizeBytes: number;
+  modifiedAt: number;
+  ageMs: number;
+  expiresInMs: number;
+};
+
+type StreamingResult = {
+  available: boolean;
+  text?: string;
+  altText?: string;
+  final?: boolean;
+  modelLang?: string;
+  confidence?: number;
+  dual?: boolean;
+  keywordHits?: KeywordHit[];
+  format?: AudioFormatInfo;
+};
 
 type PauseAudioNativeModule = {
   nextOverlayEvent: (id: string) => Promise<CaptureEvent>;
@@ -50,6 +87,10 @@ type PauseAudioNativeModule = {
   isCapturing?: () => boolean;
   updateOverlayStatus?: (label: string, tier: 'safe' | 'yellow' | 'red') => boolean;
   deleteChunkFile?: (path: string) => boolean;
+  setDebugAudioCapture?: (enabled: boolean) => boolean;
+  isDebugAudioCaptureEnabled?: () => boolean;
+  listDebugAudioFiles?: () => DebugAudioFile[];
+  shareDebugAudio?: () => boolean;
   getAudioRoute?: () => AudioRoute;
   startRouteMonitor?: () => boolean;
   stopRouteMonitor?: () => void;
@@ -87,8 +128,12 @@ type PauseAudioNativeModule = {
     tier: CallOverlayRiskTier,
     scamTypeLabel: string,
     topReason: string,
-    route: AudioRoute
+    route: AudioRoute,
+    cantHear: boolean,
+    frozen: boolean,
+    level: number
   ) => boolean;
+  injectOverlayTranscript?: (text: string) => boolean;
   showCallOverlaySummary?: (riskScore: number, tier: CallOverlayRiskTier, id: string) => boolean;
   hideCallOverlay?: () => void;
   dismissCallOverlay?: () => void;
@@ -183,6 +228,26 @@ export function updateOverlayStatus(
 export function deleteChunkFile(path: string): boolean {
   if (typeof NativePauseAudio?.deleteChunkFile !== 'function') return false;
   return NativePauseAudio.deleteChunkFile(path);
+}
+
+export function setDebugAudioCapture(enabled: boolean): boolean {
+  if (typeof NativePauseAudio?.setDebugAudioCapture !== 'function') return false;
+  return NativePauseAudio.setDebugAudioCapture(enabled);
+}
+
+export function isDebugAudioCaptureEnabled(): boolean {
+  if (typeof NativePauseAudio?.isDebugAudioCaptureEnabled !== 'function') return false;
+  return NativePauseAudio.isDebugAudioCaptureEnabled();
+}
+
+export function listDebugAudioFiles(): DebugAudioFile[] {
+  if (typeof NativePauseAudio?.listDebugAudioFiles !== 'function') return [];
+  return NativePauseAudio.listDebugAudioFiles();
+}
+
+export function shareDebugAudio(): boolean {
+  if (typeof NativePauseAudio?.shareDebugAudio !== 'function') return false;
+  return NativePauseAudio.shareDebugAudio();
 }
 
 export function getAudioRoute(): AudioRoute {
@@ -302,6 +367,9 @@ export function updateCallOverlay(options: {
   scamTypeLabel: string;
   topReason: string;
   route: AudioRoute;
+  cantHear?: boolean;
+  frozen?: boolean;
+  level?: number;
 }): boolean {
   if (typeof NativePauseAudio?.updateCallOverlay !== 'function') return false;
   return NativePauseAudio.updateCallOverlay(
@@ -309,8 +377,20 @@ export function updateCallOverlay(options: {
     options.tier,
     options.scamTypeLabel,
     options.topReason,
-    options.route
+    options.route,
+    Boolean(options.cantHear),
+    Boolean(options.frozen),
+    Math.max(0, Math.min(1, options.level ?? 0))
   );
+}
+
+/**
+ * Developer panel: sends text through the live overlay session's normal headless
+ * scoring path, proving the JS -> native card bridge without any audio capture.
+ */
+export function injectOverlayTranscript(text: string): boolean {
+  if (typeof NativePauseAudio?.injectOverlayTranscript !== 'function') return false;
+  return NativePauseAudio.injectOverlayTranscript(text);
 }
 
 export function showCallOverlaySummary(

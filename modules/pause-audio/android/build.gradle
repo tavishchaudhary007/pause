@@ -113,6 +113,7 @@ repositories {
 
 dependencies {
   implementation 'com.facebook.react:react-android'
+  implementation 'androidx.core:core:1.13.1'
   implementation 'net.java.dev.jna:jna:5.18.1@aar'
   implementation 'com.alphacephei:vosk-android:0.3.75'
 }

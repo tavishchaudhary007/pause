@@ -31,33 +31,35 @@ class PauseForegroundService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    if (intent?.action == ACTION_STOP) {
-      FloatingRiskBubbleManager.hide(this)
-      stopSelf()
-      return START_NOT_STICKY
-    }
-
     val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Pause ON — Listening"
     val body = intent?.getStringExtra(EXTRA_BODY) ?: "Monitoring active call safely."
     val riskScore = intent?.getIntExtra(EXTRA_RISK_SCORE, -1) ?: -1
     val tier = intent?.getStringExtra(EXTRA_RISK_TIER) ?: "safe"
     val notification = buildNotification(title, body, riskScore, tier)
 
-    if (intent?.action == ACTION_UPDATE) {
-      val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-      manager?.notify(NOTIFICATION_ID, notification)
-      return START_STICKY
+    // Android requires startForeground() after every startForegroundService(),
+    // including for update and stop intents, or the app crashes.
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        ServiceCompat.startForeground(
+          this,
+          NOTIFICATION_ID,
+          notification,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        )
+      } else {
+        startForeground(NOTIFICATION_ID, notification)
+      }
+    } catch (_: Exception) {
+      stopSelf()
+      return START_NOT_STICKY
     }
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      ServiceCompat.startForeground(
-        this,
-        NOTIFICATION_ID,
-        notification,
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-      )
-    } else {
-      startForeground(NOTIFICATION_ID, notification)
+    if (intent?.action == ACTION_STOP) {
+      FloatingRiskBubbleManager.hide(this)
+      stopForeground(true)
+      stopSelf()
+      return START_NOT_STICKY
     }
 
     return START_STICKY

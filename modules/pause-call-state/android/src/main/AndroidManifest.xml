@@ -1,6 +1,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <uses-permission android:name="android.permission.WAKE_LOCK"/>
+  <!-- Android 14+ requires the matching foreground-service permission for the type. -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
   <application>
+    <!--
+      microphone is the only type Pause can legally claim: phoneCall is reserved for
+      self-managed ConnectionService apps, and declaring it without that role makes
+      startForeground() throw SecurityException on Android 14+.
+    -->
     <service
       android:name="com.pause.guardian.callstate.PauseForegroundService"
       android:exported="false"

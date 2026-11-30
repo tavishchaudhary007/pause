@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
+import android.util.Log
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -56,10 +57,29 @@ class PauseAudioModule : Module() {
 
     AsyncFunction("decodeOverlayAudio") { id: String, path: String, language: String, promise: Promise ->
       val engine = getOrCreateTranscriber()
+      if (engine == null) Log.w("PauseOverlay", "Vosk engine unavailable in this JS context")
       voskExecutor.execute {
         try {
-          promise.resolve(engine?.stream(id, path, language) ?: mapOf("available" to false))
-        } catch (_: Exception) {
+          val result = engine?.stream(id, path, language) ?: mapOf("available" to false)
+          val text = result["text"] as? String ?: ""
+          val alt = result["altText"] as? String ?: ""
+          val format = result["format"] as? Map<*, *>
+          if (format != null && format.isNotEmpty()) {
+            Log.i(
+              "PauseOverlay",
+              "format id=$id source=${format["source"]} rate=${format["sampleRate"]}Hz " +
+                "ch=${format["channels"]} bits=${format["bitsPerSample"]} rec=${format["recognizerRate"]}Hz"
+            )
+          }
+          if (text.isNotBlank() || alt.isNotBlank() || path.isEmpty()) {
+            Log.i(
+              "PauseOverlay",
+              "vosk id=$id model=${result["modelLang"]} dual=${result["dual"]} final=${result["final"]} text=${text.take(90)} alt=${alt.take(90)}"
+            )
+          }
+          promise.resolve(result)
+        } catch (err: Exception) {
+          Log.w("PauseOverlay", "vosk decode failed: ${err.message}")
           promise.resolve(mapOf("available" to false))
         }
       }
@@ -176,10 +196,33 @@ class PauseAudioModule : Module() {
       tier: String,
       scamTypeLabel: String,
       topReason: String,
-      route: String ->
+      route: String,
+      cantHear: Boolean,
+      frozen: Boolean,
+      level: Double ->
       val ctx = appContext.reactContext ?: return@Function false
-      mainHandler.post { CallOverlayManager.update(ctx, riskScore, tier, scamTypeLabel, topReason, route) }
+      Log.i(
+        "PauseOverlay",
+        "JS -> native score=$riskScore tier=$tier route=$route cantHear=$cantHear frozen=$frozen level=${String.format("%.2f", level)}"
+      )
+      mainHandler.post {
+        CallOverlayManager.update(
+          ctx,
+          riskScore,
+          tier,
+          scamTypeLabel,
+          topReason,
+          route,
+          cantHear,
+          frozen,
+          level
+        )
+      }
       true
+    }
+
+    Function("injectOverlayTranscript") { text: String ->
+      OverlayCallSession.injectTranscript(text)
     }
 
     Function("showCallOverlaySummary") { riskScore: Int, tier: String, id: String ->
@@ -232,6 +275,25 @@ class PauseAudioModule : Module() {
 
     Function("deleteChunkFile") { path: String ->
       PauseAccessibilityService.deleteChunkFile(path)
+    }
+
+    Function("setDebugAudioCapture") { enabled: Boolean ->
+      val ctx = appContext.reactContext ?: return@Function false
+      PauseAccessibilityService.setDebugAudioCapture(ctx, enabled)
+    }
+
+    Function("isDebugAudioCaptureEnabled") {
+      val ctx = appContext.reactContext ?: return@Function false
+      PauseAccessibilityService.isDebugAudioCaptureEnabled(ctx)
+    }
+
+    Function("listDebugAudioFiles") {
+      PauseAccessibilityService.listDebugAudioFiles()
+    }
+
+    Function("shareDebugAudio") {
+      val ctx = appContext.reactContext ?: return@Function false
+      PauseAccessibilityService.shareDebugAudio(ctx, appContext.currentActivity)
     }
 
     Function("getAudioRoute") {
@@ -331,8 +393,12 @@ class PauseAudioModule : Module() {
           promise.resolve(
             mapOf(
               "transcript" to res.transcript,
+              "altTranscript" to res.altTranscript,
+              "confidence" to res.confidence,
               "engine" to "vosk",
-              "modelLang" to res.modelLang
+              "modelLang" to res.modelLang,
+              "keywordHits" to res.keywordHits,
+              "format" to (res.format ?: emptyMap<String, Any>())
             )
           )
         } catch (err: Exception) {
@@ -512,6 +578,9 @@ class PauseAudioModule : Module() {
     }
 
     fun dispatchLevel(db: Double) {
+      // Queue it for the headless overlay session first (the emitter may be absent in a
+      // background React context), then notify any foreground orb listeners.
+      OverlayCallSession.sendLevel(db)
       activeModuleRef?.get()?.emitEvent("onLevel", mapOf("db" to db))
     }
 

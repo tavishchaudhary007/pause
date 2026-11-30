@@ -3,9 +3,12 @@ package com.pause.guardian.audio
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.Activity
+import android.content.ClipData
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -15,12 +18,17 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AudioEffect
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.telephony.TelephonyManager
 import android.text.TextUtils
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -30,6 +38,8 @@ import android.view.accessibility.AccessibilityManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
@@ -38,6 +48,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.log10
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -60,6 +71,13 @@ open class PauseAccessibilityService : AccessibilityService() {
   private var sawCallActiveDuringArm = false
 
   private var audioThread: Thread? = null
+  private val audioEffects = mutableListOf<AudioEffect>()
+  @Volatile
+  private var captureRateHz = SAMPLE_RATE_HZ
+  @Volatile
+  private var captureSourceName = "unknown"
+  @Volatile
+  private var debugAudioEnabled = false
   private var callWatchRunnable: Runnable? = null
   private var routeWatchRunnable: Runnable? = null
   private var overlayWatchRunnable: Runnable? = null
@@ -69,6 +87,8 @@ open class PauseAccessibilityService : AccessibilityService() {
   override fun onServiceConnected() {
     super.onServiceConnected()
     activeInstance = this
+    debugAudioEnabled = isDebuggable(this) &&
+      getSharedPreferences(CAPTURE_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_DEBUG_AUDIO, false)
     if (!OverlayCallSession.hasSessions()) clearChunkCache(applicationContext)
     startOverlayWatcher()
     if (pendingArmOnConnect) {
@@ -127,6 +147,17 @@ open class PauseAccessibilityService : AccessibilityService() {
     return true
   }
 
+  /**
+   * The overlay session becomes the single owner of call audio. The foreground capture
+   * stops with a non-terminal reason so the React screen does not finalize the call.
+   */
+  fun handOverCaptureToOverlay(): Boolean {
+    if (!captureArmed) return true
+    android.util.Log.i("PauseOverlay", "call event: stopping foreground capture for overlay handover")
+    stopArmedSession(reason = "overlay_handover")
+    return true
+  }
+
   fun stopArmedSession(reason: String = "stopped") {
     val wasActive = captureArmed || recordingActive
     captureArmed = false
@@ -144,6 +175,7 @@ open class PauseAccessibilityService : AccessibilityService() {
       } catch (_: InterruptedException) {
       }
     }
+    releaseAudioEffects()
 
     mainHandler.post {
       hideOverlay()
@@ -241,6 +273,8 @@ open class PauseAccessibilityService : AccessibilityService() {
     lastOverlayCallState = null
   }
 
+  private data class SourceChoice(val record: AudioRecord, val sourceName: String, val actualRate: Int)
+
   private fun startAudioRecordLoop() {
     if (recordingActive) return
     recordingActive = true
@@ -248,65 +282,51 @@ open class PauseAccessibilityService : AccessibilityService() {
     val worker = Thread({
       var recorder: AudioRecord? = null
       try {
-        val sampleRate = SAMPLE_RATE_HZ
+        val requestedRate = SAMPLE_RATE_HZ
         val minBufBytes = AudioRecord.getMinBufferSize(
-          sampleRate,
+          requestedRate,
           AudioFormat.CHANNEL_IN_MONO,
           AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(3200)
         val bufferBytes = maxOf(minBufBytes, FRAME_BYTES)
 
-        recorder = createBestAudioRecord(sampleRate, bufferBytes)
-        if (recorder == null) {
-          PauseAudioModule.dispatchError("Could not initialize AudioRecord (VOICE_RECOGNITION or MIC).")
+        // Try every usable source, measure which one actually hears the caller, and
+        // remember the winner per device. VOICE_COMMUNICATION is last because its AEC can
+        // cancel the caller's speaker output as "echo".
+        val choice = chooseAudioRecord(requestedRate, bufferBytes)
+        if (choice == null) {
+          PauseAudioModule.dispatchError(
+            "Could not initialize AudioRecord (tried MIC, UNPROCESSED, VOICE_RECOGNITION, CAMCORDER, VOICE_COMMUNICATION)."
+          )
           recordingActive = false
           return@Thread
         }
-
-        try {
-          recorder.startRecording()
-        } catch (err: Exception) {
-          PauseAudioModule.dispatchError("Failed to start AudioRecord: ${err.message ?: "unknown error"}")
-          try {
-            recorder.release()
-          } catch (_: Exception) {
-          }
-          recordingActive = false
-          return@Thread
-        }
-
-        if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-          try {
-            recorder.stop()
-            recorder.release()
-          } catch (_: Exception) {
-          }
-          recorder = createFallbackMicRecord(sampleRate, bufferBytes)
-          if (recorder == null) {
-            PauseAudioModule.dispatchError("AudioRecord did not enter RECORDING state.")
-            recordingActive = false
-            return@Thread
-          }
-          try {
-            recorder.startRecording()
-          } catch (err: Exception) {
-            PauseAudioModule.dispatchError("Fallback MIC AudioRecord failed: ${err.message ?: "error"}")
-            try {
-              recorder.release()
-            } catch (_: Exception) {
-            }
-            recordingActive = false
-            return@Thread
-          }
-        }
+        recorder = choice.record
+        captureRateHz = choice.actualRate
+        captureSourceName = choice.sourceName
+        lastAudioSourceName = choice.sourceName
+        Log.i(
+          TAG,
+          "audio source started id=${OverlayCallSession.activeId ?: "foreground"} " +
+            "source=${choice.sourceName} requestedRate=${requestedRate}Hz actualRate=${choice.actualRate}Hz " +
+            "ch=1 bits=16 bytesPerSample=2"
+        )
 
         val pcmBuffer = ShortArray(FRAME_SHORTS)
         val byteScratch = ByteArray(FRAME_SHORTS * 2)
+
+        // Foreground chunked STT benefits from a ~1 s overlap so a word cut by the
+        // chunk boundary is heard intact in at least one request. The JS side removes
+        // the repeated tail before scoring (dedupeOverlappingTranscript).
+        val overlapFrames = ArrayDeque<ByteArray>()
+        var overlapBytes = 0
 
         val chunkDir = getChunkCacheDir(applicationContext)
         var currentFile = File(chunkDir, "chunk_${System.currentTimeMillis()}.wav")
         var currentStream = openWavFileWithPlaceholderHeader(currentFile)
         var currentDataBytes = 0
+        var chunkSumSq = 0.0
+        var chunkSamples = 0
 
         var levelSamplesCount = 0
         var levelSumSq = 0.0
@@ -332,13 +352,17 @@ open class PauseAccessibilityService : AccessibilityService() {
             continue
           }
 
+          // Software gain instead of AGC: lift quiet speaker audio but never clip.
+          val gain = softwareGainFactor(pcmBuffer, shortsRead)
           var byteIdx = 0
           for (i in 0 until shortsRead) {
-            val s = pcmBuffer[i].toInt()
+            val s = (pcmBuffer[i] * gain).roundToInt().coerceIn(-32768, 32767)
             byteScratch[byteIdx++] = (s and 0xFF).toByte()
             byteScratch[byteIdx++] = ((s ushr 8) and 0xFF).toByte()
             val d = s.toDouble()
             levelSumSq += d * d
+            chunkSumSq += d * d
+            chunkSamples += 1
             fftRing[fftRingIdx] = d / 32768.0
             fftRingIdx = (fftRingIdx + 1) and (FFT_SIZE - 1)
           }
@@ -347,6 +371,14 @@ open class PauseAccessibilityService : AccessibilityService() {
 
           currentStream.write(byteScratch, 0, byteIdx)
           currentDataBytes += byteIdx
+
+          if (OverlayCallSession.activeId == null) {
+            overlapFrames.addLast(byteScratch.copyOf(byteIdx))
+            overlapBytes += byteIdx
+            while (overlapBytes > SARVAM_OVERLAP_BYTES && overlapFrames.isNotEmpty()) {
+              overlapBytes -= overlapFrames.removeFirst().size
+            }
+          }
 
           // Emit RMS dB audio level roughly every 100 ms (10 Hz) for the orb.
           if (levelSamplesCount >= LEVEL_EMIT_SHORTS) {
@@ -368,21 +400,32 @@ open class PauseAccessibilityService : AccessibilityService() {
             bandSamplesCount = 0
           }
 
-          val packetSize = if (OverlayCallSession.activeId != null) SAMPLE_RATE_HZ else CHUNK_TARGET_PCM_BYTES
+          // Streaming Vosk wants small continuous packets (~200 ms), not 5-second blocks
+          // that cut words in half. The foreground Sarvam path keeps 5-second chunks.
+          val packetSize = if (OverlayCallSession.activeId != null) OVERLAY_PACKET_BYTES else CHUNK_TARGET_PCM_BYTES
           if (currentDataBytes >= packetSize) {
-            finalizeWavFile(currentFile, currentStream, currentDataBytes)
-            PauseAudioModule.dispatchChunk(currentFile.absolutePath)
-
+            val chunkRmsDb = rmsDb(chunkSumSq, chunkSamples)
+            finalizeWavFile(currentFile, currentStream, currentDataBytes, captureRateHz)
+            emitFinalizedChunk(currentFile, currentDataBytes, chunkRmsDb)
             currentFile = File(chunkDir, "chunk_${System.currentTimeMillis()}.wav")
             currentStream = openWavFileWithPlaceholderHeader(currentFile)
             currentDataBytes = 0
+            chunkSumSq = 0.0
+            chunkSamples = 0
+            if (OverlayCallSession.activeId == null) {
+              for (frame in overlapFrames) {
+                currentStream.write(frame, 0, frame.size)
+                currentDataBytes += frame.size
+              }
+            }
           }
         }
 
         // Flush remaining speech if at least ~0.8 seconds was captured, otherwise discard cleanly.
         if (currentDataBytes >= MIN_TRAILING_CHUNK_BYTES) {
-          finalizeWavFile(currentFile, currentStream, currentDataBytes)
-          PauseAudioModule.dispatchChunk(currentFile.absolutePath)
+          val chunkRmsDb = rmsDb(chunkSumSq, chunkSamples)
+          finalizeWavFile(currentFile, currentStream, currentDataBytes, captureRateHz)
+          emitFinalizedChunk(currentFile, currentDataBytes, chunkRmsDb)
         } else {
           try {
             currentStream.close()
@@ -394,6 +437,7 @@ open class PauseAccessibilityService : AccessibilityService() {
         PauseAudioModule.dispatchError("Audio capture error: ${err.message ?: "unexpected failure"}")
       } finally {
         recordingActive = false
+        releaseAudioEffects()
         try {
           if (recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
             recorder.stop()
@@ -411,20 +455,212 @@ open class PauseAccessibilityService : AccessibilityService() {
     worker.start()
   }
 
-  private fun createBestAudioRecord(sampleRate: Int, bufferBytes: Int): AudioRecord? {
-    val sources = intArrayOf(
-      MediaRecorder.AudioSource.VOICE_RECOGNITION,
-      MediaRecorder.AudioSource.MIC
+  /** Logs one chunk exactly as it is handed to Vosk/Sarvam and optionally keeps a dev copy. */
+  private fun emitFinalizedChunk(file: File, dataBytes: Int, chunkRmsDb: Double) {
+    val callId = OverlayCallSession.activeId ?: "foreground"
+    val durationMs = if (captureRateHz > 0) (dataBytes / 2.0 / captureRateHz * 1000).roundToInt() else 0
+    Log.i(
+      TAG,
+      "chunk call=$callId source=$captureSourceName rate=${captureRateHz}Hz ch=1 bits=16 " +
+        "bytesPerSample=2 bytes=$dataBytes durationMs=$durationMs rms=${"%.1f".format(chunkRmsDb)}dB " +
+        "recognizerRate=${captureRateHz}Hz wavRate=${captureRateHz}Hz file=${file.name}"
     )
-    for (src in sources) {
-      val rec = tryInitAudioRecord(src, sampleRate, bufferBytes)
-      if (rec != null) return rec
+    maybeSaveDebugAudio(file, dataBytes, chunkRmsDb)
+    if (chunkRmsDb < SILENCE_DB) {
+      // Do not feed pure silence: Vosk invents words from noise.
+      Log.i(TAG, "chunk skipped as silence call=$callId rms=${"%.1f".format(chunkRmsDb)}dB")
+      file.delete()
+      return
     }
-    return null
+    PauseAudioModule.dispatchChunk(file.absolutePath)
   }
 
-  private fun createFallbackMicRecord(sampleRate: Int, bufferBytes: Int): AudioRecord? {
-    return tryInitAudioRecord(MediaRecorder.AudioSource.MIC, sampleRate, bufferBytes)
+  private fun rmsDb(sumSq: Double, samples: Int): Double {
+    if (samples <= 0) return -90.0
+    val rms = sqrt(sumSq / samples.toDouble())
+    return if (rms <= 0.5) -90.0 else (20.0 * log10(rms / 32768.0)).coerceIn(-90.0, 0.0)
+  }
+
+  /** Up to 12 dB of software gain toward -20 dBFS, hard-limited to avoid clipping. */
+  private fun softwareGainFactor(pcm: ShortArray, count: Int): Double {
+    if (count <= 0) return 1.0
+    var sumSq = 0.0
+    var peak = 0
+    for (i in 0 until count) {
+      val v = pcm[i].toInt()
+      sumSq += v.toDouble() * v
+      peak = maxOf(peak, abs(v))
+    }
+    val rms = sqrt(sumSq / count)
+    if (rms <= 1.0 || peak <= 0) return 1.0
+    val db = 20.0 * log10(rms / 32768.0)
+    val wanted = ((TARGET_LEVEL_DB - db).coerceIn(0.0, MAX_GAIN_DB))
+    if (wanted < 0.5) return 1.0
+    val factor = 10.0.pow(wanted / 20.0)
+    val peakLimited = (32700.0 / peak).coerceAtLeast(1.0)
+    return minOf(factor, peakLimited)
+  }
+
+  private fun chooseAudioRecord(sampleRate: Int, bufferBytes: Int): SourceChoice? {
+    val prefs = getSharedPreferences(CAPTURE_PREFS, Context.MODE_PRIVATE)
+    val cached = prefs.getInt(KEY_SOURCE, -1)
+    if (cached != -1) {
+      val rec = tryInitAudioRecord(cached, sampleRate, bufferBytes)
+      if (rec != null && startRecorder(rec)) {
+        Log.i(TAG, "audio source remembered=${sourceName(cached)}")
+        return SourceChoice(rec, sourceName(cached), actualSampleRate(rec, sampleRate))
+      }
+      try {
+        rec?.release()
+      } catch (_: Exception) {
+      }
+      Log.i(TAG, "remembered audio source failed, probing again")
+    }
+
+    var bestSource = -1
+    var bestRms = -100.0
+    for (candidate in audioSourceCandidates()) {
+      val rec = tryInitAudioRecord(candidate.first, sampleRate, bufferBytes) ?: continue
+      if (!startRecorder(rec)) {
+        try {
+          rec.release()
+        } catch (_: Exception) {
+        }
+        continue
+      }
+      val probe = probeRmsDb(rec)
+      try {
+        rec.stop()
+        rec.release()
+      } catch (_: Exception) {
+      }
+      Log.i(TAG, "audio source probe source=${candidate.second} rms=${"%.1f".format(probe)}dB")
+      if (probe > bestRms) {
+        bestRms = probe
+        bestSource = candidate.first
+      }
+    }
+    if (bestSource == -1) return null
+
+    prefs.edit().putInt(KEY_SOURCE, bestSource).apply()
+    val rec = tryInitAudioRecord(bestSource, sampleRate, bufferBytes) ?: return null
+    applyNoProcessing(rec)
+    if (!startRecorder(rec)) {
+      try {
+        rec.release()
+      } catch (_: Exception) {
+      }
+      return null
+    }
+    Log.i(TAG, "audio source selected=${sourceName(bestSource)} probeRms=${"%.1f".format(bestRms)}dB")
+    return SourceChoice(rec, sourceName(bestSource), actualSampleRate(rec, sampleRate))
+  }
+
+  private fun audioSourceCandidates(): List<Pair<Int, String>> {
+    val sources = mutableListOf<Pair<Int, String>>()
+    sources.add(MediaRecorder.AudioSource.MIC to "MIC")
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+      sources.add(MediaRecorder.AudioSource.UNPROCESSED to "UNPROCESSED")
+    }
+    sources.add(MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION")
+    sources.add(MediaRecorder.AudioSource.CAMCORDER to "CAMCORDER")
+    sources.add(MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMMUNICATION")
+    return sources
+  }
+
+  private fun sourceName(source: Int): String = when (source) {
+    MediaRecorder.AudioSource.MIC -> "MIC"
+    MediaRecorder.AudioSource.UNPROCESSED -> "UNPROCESSED"
+    MediaRecorder.AudioSource.VOICE_RECOGNITION -> "VOICE_RECOGNITION"
+    MediaRecorder.AudioSource.CAMCORDER -> "CAMCORDER"
+    MediaRecorder.AudioSource.VOICE_COMMUNICATION -> "VOICE_COMMUNICATION"
+    else -> "SOURCE_$source"
+  }
+
+  private fun startRecorder(rec: AudioRecord): Boolean {
+    return try {
+      rec.startRecording()
+      if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+        PauseAudioModule.dispatchError("AudioRecord did not enter RECORDING state.")
+        false
+      } else {
+        true
+      }
+    } catch (err: Exception) {
+      PauseAudioModule.dispatchError("Failed to start AudioRecord: ${err.message ?: "unknown error"}")
+      false
+    }
+  }
+
+  private fun actualSampleRate(rec: AudioRecord, requested: Int): Int {
+    return try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && rec.sampleRate > 0) rec.sampleRate else requested
+    } catch (_: Exception) {
+      requested
+    }
+  }
+
+  private fun probeRmsDb(rec: AudioRecord): Double {
+    val buffer = ShortArray(FRAME_SHORTS)
+    var sumSq = 0.0
+    var samples = 0
+    val deadline = System.currentTimeMillis() + SOURCE_PROBE_MS
+    while (System.currentTimeMillis() < deadline) {
+      val read = try {
+        rec.read(buffer, 0, buffer.size)
+      } catch (_: Exception) {
+        -1
+      }
+      if (read <= 0) continue
+      for (i in 0 until read) {
+        val v = buffer[i].toDouble()
+        sumSq += v * v
+      }
+      samples += read
+    }
+    return rmsDb(sumSq, samples)
+  }
+
+  /**
+   * AEC/NS/AGC treat the caller's speaker output as echo and can remove it entirely.
+   * Disable them and use software gain instead.
+   */
+  private fun applyNoProcessing(rec: AudioRecord) {
+    try {
+      val session = rec.audioSessionId
+      if (AcousticEchoCanceler.isAvailable()) {
+        AcousticEchoCanceler.create(session)?.let {
+          it.enabled = false
+          audioEffects.add(it)
+        }
+      }
+      if (NoiseSuppressor.isAvailable()) {
+        NoiseSuppressor.create(session)?.let {
+          it.enabled = false
+          audioEffects.add(it)
+        }
+      }
+      if (AutomaticGainControl.isAvailable()) {
+        AutomaticGainControl.create(session)?.let {
+          it.enabled = false
+          audioEffects.add(it)
+        }
+      }
+      Log.i(TAG, "audio effects disabled AEC/NS/AGC session=$session")
+    } catch (err: Exception) {
+      Log.w(TAG, "could not disable audio effects: ${err.message}")
+    }
+  }
+
+  private fun releaseAudioEffects() {
+    for (effect in audioEffects) {
+      try {
+        effect.enabled = false
+        effect.release()
+      } catch (_: Exception) {
+      }
+    }
+    audioEffects.clear()
   }
 
   private fun tryInitAudioRecord(source: Int, sampleRate: Int, bufferBytes: Int): AudioRecord? {
@@ -438,6 +674,10 @@ open class PauseAccessibilityService : AccessibilityService() {
         bufferBytes
       )
       if (rec.state == AudioRecord.STATE_INITIALIZED) {
+        android.util.Log.i(
+          "PauseOverlay",
+          "audio source chosen=$source rate=$sampleRate Hz call=${OverlayCallSession.activeId ?: "foreground"}"
+        )
         rec
       } else {
         rec.release()
@@ -456,7 +696,12 @@ open class PauseAccessibilityService : AccessibilityService() {
     return fos
   }
 
-  private fun finalizeWavFile(file: File, stream: FileOutputStream, pcmDataBytes: Int) {
+  private fun finalizeWavFile(
+    file: File,
+    stream: FileOutputStream,
+    pcmDataBytes: Int,
+    sampleRateHz: Int = SAMPLE_RATE_HZ
+  ) {
     try {
       stream.flush()
     } catch (_: Exception) {
@@ -470,7 +715,7 @@ open class PauseAccessibilityService : AccessibilityService() {
     try {
       val header = buildWavHeader(
         pcmDataBytes = pcmDataBytes,
-        sampleRate = SAMPLE_RATE_HZ,
+        sampleRate = sampleRateHz,
         channels = 1,
         bitsPerSample = 16
       )
@@ -695,6 +940,7 @@ open class PauseAccessibilityService : AccessibilityService() {
   }
 
   companion object {
+    private const val TAG = "PauseOverlay"
     private const val SAMPLE_RATE_HZ = 16000
     private const val FRAME_SHORTS = 1600 // 100ms at 16kHz
     private const val FRAME_BYTES = FRAME_SHORTS * 2
@@ -704,6 +950,183 @@ open class PauseAccessibilityService : AccessibilityService() {
     private const val CALL_POLL_INTERVAL_MS = 350L
     private const val ROUTE_POLL_INTERVAL_MS = 2000L
     private const val OVERLAY_POLL_INTERVAL_MS = 700L
+
+    /** ~200 ms of 16 kHz mono PCM16, the packet size Vosk streaming expects. */
+    private const val OVERLAY_PACKET_BYTES = SAMPLE_RATE_HZ * 2 * 200 / 1000
+    /** ~1 s carry-over into the next foreground chunk for chunked Sarvam STT. */
+    private const val SARVAM_OVERLAP_BYTES = SAMPLE_RATE_HZ * 2
+    /** Anything below this is treated as pure silence and never sent to a recognizer. */
+    private const val SILENCE_DB = -48.0
+    private const val SOURCE_PROBE_MS = 350L
+    private const val TARGET_LEVEL_DB = -20.0
+    private const val MAX_GAIN_DB = 12.0
+
+    private const val CAPTURE_PREFS = "pause_capture_prefs"
+    private const val KEY_SOURCE = "preferred_audio_source"
+    private const val KEY_DEBUG_AUDIO = "debug_audio_capture"
+    private const val DEBUG_AUDIO_KEEP = 3
+    private const val DEBUG_AUDIO_TTL_MS = 60L * 60L * 1000L
+    private const val DEBUG_AUDIO_DIR = "pause_debug_audio"
+
+    @Volatile
+    private var lastAudioSourceName: String = "unknown"
+
+    fun currentAudioSourceName(): String {
+      return activeInstance?.captureSourceName ?: lastAudioSourceName
+    }
+
+    private fun isDebuggable(context: Context): Boolean {
+      return try {
+        (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+      } catch (_: Exception) {
+        false
+      }
+    }
+
+    fun isDebugAudioCaptureEnabled(context: Context): Boolean {
+      if (!isDebuggable(context)) return false
+      return context.getSharedPreferences(CAPTURE_PREFS, Context.MODE_PRIVATE)
+        .getBoolean(KEY_DEBUG_AUDIO, false)
+    }
+
+    /**
+     * Debug audio is development-only: it is refused outright in a release build, so a
+     * shipped APK can never retain call audio. Turning it off deletes what was kept.
+     */
+    fun setDebugAudioCapture(context: Context, enabled: Boolean): Boolean {
+      if (enabled && !isDebuggable(context)) {
+        Log.w(TAG, "debug audio refused: not a debuggable build")
+        return false
+      }
+      context.getSharedPreferences(CAPTURE_PREFS, Context.MODE_PRIVATE)
+        .edit().putBoolean(KEY_DEBUG_AUDIO, enabled).apply()
+      activeInstance?.debugAudioEnabled = enabled
+      if (!enabled) {
+        clearDebugAudio(context)
+      }
+      Log.i(TAG, "debug audio capture enabled=$enabled")
+      return true
+    }
+
+    private fun debugAudioDir(context: Context): File {
+      val dir = File(context.filesDir, DEBUG_AUDIO_DIR)
+      if (!dir.exists()) dir.mkdirs()
+      return dir
+    }
+
+    private fun clearDebugAudio(context: Context) {
+      try {
+        debugAudioDir(context).listFiles()?.forEach { it.delete() }
+      } catch (_: Exception) {
+      }
+    }
+
+    /** Prunes debug WAVs older than one hour so nothing lingers after a test call. */
+    private fun pruneDebugAudio(context: Context) {
+      try {
+        val cutoff = System.currentTimeMillis() - DEBUG_AUDIO_TTL_MS
+        debugAudioDir(context).listFiles()?.forEach { file ->
+          if (file.lastModified() < cutoff) {
+            try {
+              file.delete()
+            } catch (_: Exception) {
+            }
+          }
+        }
+      } catch (_: Exception) {
+      }
+    }
+
+    /**
+     * Keeps the last three finalized chunks as WAV for a developer to share. Called for
+     * every emitted chunk only when the dev toggle is on; ordinary calls store nothing.
+     */
+    private fun maybeSaveDebugAudio(file: File, dataBytes: Int, rmsDb: Double) {
+      val context = activeInstance?.applicationContext ?: return
+      if (!isDebugAudioCaptureEnabled(context)) return
+      try {
+        pruneDebugAudio(context)
+        val dir = debugAudioDir(context)
+        val stamp = System.currentTimeMillis()
+        // Duration in ms, so a 200 ms streaming packet is not named "0s".
+        val durationMs = dataBytes * 1000L / 2L / SAMPLE_RATE_HZ
+        val out = File(dir, "debug_${stamp}_${durationMs}ms.wav")
+        file.inputStream().use { input ->
+          out.outputStream().use { output -> input.copyTo(output) }
+        }
+        val existing = dir.listFiles()?.sortedBy { it.lastModified() } ?: emptyList()
+        val overflow = existing.size - DEBUG_AUDIO_KEEP
+        if (overflow > 0) {
+          existing.take(overflow).forEach {
+            try {
+              it.delete()
+            } catch (_: Exception) {
+            }
+          }
+        }
+        Log.i(
+          TAG,
+          "debug audio saved file=${out.name} bytes=$dataBytes rms=${"%.1f".format(rmsDb)}dB"
+        )
+      } catch (err: Exception) {
+        Log.w(TAG, "debug audio save failed: ${err.message}")
+      }
+    }
+
+    fun listDebugAudioFiles(): List<Map<String, Any>> {
+      val context = activeInstance?.applicationContext ?: return emptyList()
+      if (!isDebuggable(context)) return emptyList()
+      pruneDebugAudio(context)
+      return try {
+        debugAudioDir(context).listFiles()?.sortedByDescending { it.lastModified() }?.map { file ->
+          val ageMs = System.currentTimeMillis() - file.lastModified()
+          mapOf(
+            "path" to file.absolutePath,
+            "name" to file.name,
+            "sizeBytes" to file.length(),
+            "modifiedAt" to file.lastModified(),
+            "ageMs" to ageMs,
+            "expiresInMs" to (DEBUG_AUDIO_TTL_MS - ageMs).coerceAtLeast(0L)
+          )
+        } ?: emptyList()
+      } catch (_: Exception) {
+        emptyList()
+      }
+    }
+
+    fun shareDebugAudio(context: Context, activity: Activity?): Boolean {
+      if (!isDebuggable(context)) return false
+      return try {
+        val dir = debugAudioDir(context)
+        val files = dir.listFiles()?.sortedByDescending { it.lastModified() } ?: emptyList()
+        if (files.isEmpty()) return false
+        val uris = ArrayList(files.take(DEBUG_AUDIO_KEEP).map { file ->
+          FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.pauseaudio.debug",
+            file
+          )
+        })
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+          type = "audio/wav"
+          putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+          putExtra(Intent.EXTRA_SUBJECT, "Pause debug call audio")
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val launcher = activity ?: context
+        if (launcher !is Activity) {
+          intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        launcher.startActivity(Intent.createChooser(intent, "Share debug audio").apply {
+          if (launcher !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
+        Log.i(TAG, "debug audio share requested files=${uris.size}")
+        true
+      } catch (err: Exception) {
+        Log.w(TAG, "debug audio share failed: ${err.message}")
+        false
+      }
+    }
 
     fun detectAudioRoute(context: Context): String {
       val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return "earpiece"

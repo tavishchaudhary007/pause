@@ -26,6 +26,7 @@ import android.os.VibratorManager
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.telephony.TelephonyManager
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -81,6 +82,9 @@ object CallOverlayManager {
   private var topReason = ""
   private var route = "speaker"
   private var summaryText = ""
+  private var cantHear = false
+  private var frozen = false
+  private var level = 0.0
 
   private var summaryId = ""
   private var guideVisible = false
@@ -178,6 +182,9 @@ object CallOverlayManager {
     tier = "safe"
     scamTypeLabel = ""
     topReason = ""
+    cantHear = false
+    frozen = false
+    level = 0.0
     route = PauseAccessibilityService.detectAudioRoute(context)
     state = CardState.RINGING
 
@@ -251,6 +258,9 @@ object CallOverlayManager {
     scamTypeLabel = initialScamType
     topReason = initialReason
     route = currentRoute
+    cantHear = false
+    frozen = false
+    level = 0.0
     lastSpokenTier = initialTier
     state = if (expandNow) CardState.EXPANDED else CardState.LISTENING
 
@@ -266,16 +276,35 @@ object CallOverlayManager {
     newTier: String,
     newScamType: String,
     newReason: String,
-    currentRoute: String
+    currentRoute: String,
+    newCantHear: Boolean,
+    newFrozen: Boolean,
+    newLevel: Double
   ) {
     appContext = context.applicationContext
-    if (state != CardState.LISTENING && state != CardState.EXPANDED) return
-    if (riskScore == newRisk && tier == newTier && scamTypeLabel == newScamType && topReason == newReason && route == currentRoute) return
+    if (state != CardState.LISTENING && state != CardState.EXPANDED) {
+      Log.w("PauseOverlay", "card update ignored: state=$state (not listening)")
+      return
+    }
+    val levelBucket = Math.round(newLevel * 20) / 20.0
+    if (riskScore == newRisk && tier == newTier && scamTypeLabel == newScamType &&
+      topReason == newReason && route == currentRoute && cantHear == newCantHear &&
+      frozen == newFrozen && level == levelBucket
+    ) {
+      return
+    }
+    val scoreChanged = riskScore != newRisk
     riskScore = newRisk
     tier = newTier
     scamTypeLabel = newScamType
     topReason = newReason
     route = currentRoute
+    cantHear = newCantHear
+    frozen = newFrozen
+    level = levelBucket
+    if (scoreChanged) {
+      Log.i("PauseOverlay", "native card received update score=$newRisk tier=$newTier")
+    }
 
     if (cardView == null) return
 
@@ -881,9 +910,58 @@ object CallOverlayManager {
     risk.setPadding(dp(context, 6f), 0, 0, 0)
     pillRow.addView(risk, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
+    // Heartbeat: a small live level bar so "no scam words yet" looks different from
+    // "not hearing anything at all".
+    val meter = RiskBarView(
+      context.applicationContext,
+      Color.parseColor(pal.hairline),
+      Color.parseColor(if (cantHear) pal.muted else accent),
+      dp(context, 4f)
+    )
+    meter.score = if (cantHear) 0 else (level * 100).toInt()
+    pillRow.addView(meter, LinearLayout.LayoutParams(dp(context, 42f), dp(context, 4f)).apply {
+      marginStart = dp(context, 8f)
+    })
+
     root.addView(pillRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    if (frozen) {
+      root.addView(textView(context, label(context, "फ़्रोज़न · आवाज़ साफ़ नहीं", "Frozen · unclear audio"), 11f, pal.muted))
+    }
     if (topReason.isNotBlank() && riskScore == 0) root.addView(textView(context, topReason, 12f, pal.muted))
-    if (route == "earpiece") {
+
+    if (cantHear) {
+      root.addView(
+        textView(
+          context,
+          label(
+            context,
+            "कॉलर की आवाज़ नहीं आ रही। स्पीकर चालू करें।",
+            "Can't hear the caller. Turn on speaker."
+          ),
+          12f,
+          pal.ink
+        ),
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+          topMargin = dp(context, 6f)
+        }
+      )
+      val speaker = button(
+        context,
+        label(context, "स्पीकर ऑन", "Speaker on"),
+        filled = true,
+        danger = false,
+        big = false
+      ) {
+        val accepted = setSpeakerphoneOn(context, true)
+        onRouteChanged(PauseAccessibilityService.detectAudioRoute(context))
+        if (!accepted) {
+          Toast.makeText(context, label(context, "फ़ोन स्क्रीन पर स्पीकर चालू करें।", "Turn on Speaker in your phone dialer."), Toast.LENGTH_LONG).show()
+        }
+      }
+      root.addView(speaker, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        topMargin = dp(context, 6f)
+      })
+    } else if (route == "earpiece") {
       root.addView(textView(context, label(context, "सिर्फ़ आपकी आवाज़। स्पीकर चालू करें।", "Hearing only you. Tap Speaker on."), 12f, pal.muted))
     }
     startBreathing(dot)
@@ -942,6 +1020,19 @@ object CallOverlayManager {
 
     if (guideVisible) {
       root.addView(textView(context, label(context, "कॉल काटने के लिए फ़ोन का लाल बटन दबाएं। ↓", "Press the red end-call button on your phone screen. ↓"), 16f, pal.danger))
+    }
+    if (frozen) {
+      root.addView(textView(context, label(context, "फ़्रोज़न · आवाज़ साफ़ नहीं मिल रही", "Frozen · audio is unclear"), 12f, pal.muted))
+    }
+    if (cantHear) {
+      root.addView(
+        textView(
+          context,
+          label(context, "कॉलर की आवाज़ नहीं आ रही। स्पीकर चालू करें।", "Can't hear the caller. Turn on speaker."),
+          if (simple) 15f else 13f,
+          pal.ink
+        )
+      )
     }
     if (route != "speaker") {
       val ear = textView(
