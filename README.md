@@ -1,158 +1,127 @@
-# Pause — *"A calm voice before you pay."*
+<p align="center"><img src="assets/icon.png" alt="Pause logo" width="160" /></p>
 
-**Pause** is a real-time phone call & SMS scam guardian for India in Hindi, Hinglish, and Indian English — featuring **Simple Mode** (voice-first, large typography for elderly users) and **Standard Mode** (Material 3 tabbed UI), powered offline by deterministic scam rules with optional Gemini AI & Sarvam speech recognition.
+# Pause - *"A calm voice before you pay."*
 
-| Simple Mode — Home | Simple Mode — Live Scam Call | Standard Mode — Live Call |
-| :---: | :---: | :---: |
-| ![Simple Home](docs/screenshots/simple-home.png) | ![Simple Live Call](docs/screenshots/simple-live-call.png) | ![Standard Live Call](docs/screenshots/standard-live-call-light.png) |
+**Pause** listens to a phone call or reads an SMS and warns older Indian users, in Hindi, Hinglish or Indian English, when it sounds like a scam: a fake bank KYC call, a "digital arrest", a courier-customs threat, a request for an OTP, UPI PIN or AnyDesk. It speaks the warning aloud, tells the person to hang up, and can alert a family member. Its built-in rule engine works fully offline; Gemini and Sarvam add a second opinion and better Hindi speech recognition when online.
 
----
+**Track:** Everyday access (Scaler x Wispr Flow "India Runs on Voice").
 
-## Quick Start (For Judges — No API Keys Required)
-
-Pause builds cleanly into a self-contained web bundle and Express server with **zero `.env` files and zero API keys required**:
+## Run it
 
 ```bash
 git clone https://github.com/tavishchaudhary007/pause.git
 cd pause
-docker compose up
-```
-
-Then open **`http://localhost:3000`** in your browser.
-
-### Try This (Live Mic, Web Push Family Alerts & Demo Calls)
-
-1. **Live Mic Voice Protection:** Pick **Simple** or **Standard** mode → click **Live test: speak like a scammer** (`"Pause listens only while this screen is open. No audio is stored."`). Read the suggested scam lines aloud (or type them if SpeechRecognition isn't supported):
-   - `"Aapka KYC expire ho gaya hai, OTP batayiye"`
-   - `"This is CBI, you are under digital arrest, don't tell anyone"`
-   - `"AnyDesk install kijiye, abhi turant"`
-   - Safe line: `"Aapka parcel aa gaya hai, ghar par hain?"`
-   Say or tap **Kaat do** to end the session, trigger a family alert, and review the **After call summary**.
-2. **Real Web Push Family Alerts (`/family`):** Open **`http://localhost:3000/family`** in a second browser tab or phone, enter the 6-digit pairing code shown on Pause, and tap **Get alerts** (VAPID Web Push + Service Worker `sw.js` + live stream, with a **Send on WhatsApp** fallback button on every alert card).
-3. **Browser-to-Browser WebRTC Call (`/call`):** Open **`http://localhost:3000/call`**, click **Create room**, open the caller link in a second tab as **Join as caller**, and test real-time P2P audio protection + **Kaat do** remote hangup (`stun.l.google.com:19302` + WebSocket `/ws/call`).
-4. **Scripted Demo Calls & SMS:** Click **Try a demo call** → **Fake bank KYC** to watch the risk meter hit red (`100/100`), test **Was it real?**, **Report to 1930**, and **Check SMS**.
-5. Notice the calm banner `"AI check off: key not set. Using built-in scam rules."` confirming Pause works completely with zero cloud keys configured.
-
-### Optional Cloud Keys (`.env.example`)
-
-By default, `server/index.js` returns `{"error":"key_not_set"}` for `/api/analyze` and `/api/stt`, and generates an ephemeral VAPID keypair at startup for Web Push. To enable persistent VAPID keys, Gemini cross-checks, or Sarvam STT:
-
-```bash
-cp .env.example .env
-# Edit .env with your own keys:
-# GEMINI_API_KEY=your_key_here
-# GEMINI_MODEL=gemini-2.5-flash
-# SARVAM_API_KEY=your_key_here
-# VAPID_PUBLIC_KEY=your_vapid_public_key_here
-# VAPID_PRIVATE_KEY=your_vapid_private_key_here
 docker compose up --build
 ```
 
----
+Open **http://localhost:3000**.
 
-## Android Build vs. Web Demo
+**No keys and no `.env` are needed.** Rules, demo calls, live mic, SMS check, the `/call` room and the `/family` portal all work out of the box. With internet, the web app uses the hosted Pause Cloudflare Worker (where the Gemini and Sarvam keys live) for the AI second opinion and Sarvam speech-to-text. If the Worker is unreachable, Pause falls back to local rules and browser speech with no error. To use your own keys instead, see [Optional keys](#optional-keys).
 
-> **Important Note on Browsers vs. Cellular Calls:**  
-> **Web cannot monitor or end normal SIM cellular calls** — that requires the native **Android APK** (`PauseAccessibilityService` listening on speakerphone). The Web app runs the **exact same detection brain** across live microphone speech (**Live test: speak like a scammer**), scripted demos, and browser-to-browser **WebRTC calls** (`/call`), plus **Web Push family alerts** (`/family`).
+| Mode chooser | Live mic + listening orb | Demo scam call | SMS check |
+| :---: | :---: | :---: | :---: |
+| ![Mode chooser](docs/screenshots/mode-selection.png) | ![Live mic with orb](docs/screenshots/web-live-mic-orb.png) | ![Demo call at 100](docs/screenshots/web-demo-call.png) | ![SMS check](docs/screenshots/web-sms-check.png) |
 
-| Capability | Web Demo (`localhost:3000`) | Android Native APK |
-| :--- | :--- | :--- |
-| Live Microphone Scam Protection | `Sarvam /api/stt` (5s `MediaRecorder` if key set) → Web Speech API (`hi-IN`/`en-IN`) → typed fallback | `PauseAccessibilityService` (`AudioRecord`) + `expo-speech-recognition` |
-| Scripted Demo Calls (All 4) | Full (Web SpeechSynthesis) | Full (`expo-speech` + speakerphone) |
-| Browser Peer-to-Peer Call Room | **`/call`** WebRTC + `/ws/call` WebSocket STUN | Native telecom dialer / speakerphone |
-| Scam Rule Engine & Risk Meter | Full (in browser) | Full (local JS + Hermes) |
-| **Live Cellular SIM Call Capture (Android 10+)** | Cannot capture normal SIM calls (browser sandbox) | Custom Kotlin **`PauseAccessibilityService`** (`VOICE_RECOGNITION` fallback `MIC`, 16 kHz WAV chunks + top indicator) |
-| **One-Sided Earpiece Protection** | Full simulation / mic test | `AudioManager` 2s route monitor (`speaker` / `earpiece` / `headset`), cheek vibration, ongoing notification |
-| **Unknown Caller Screening (`CallScreeningService`)** | Not available in browser | Custom **`PauseCallScreeningService`** (`ROLE_CALL_SCREENING` + Contacts lookup) speaks *"Anjaan number. Speaker par daal ke Pause chalu kijiye."* |
-| **Family Push Alerts** | **`/family`** VAPID Web Push (`sw.js`) + live SSE stream + **Send on WhatsApp** | Firebase Cloud Messaging (HTTP v1 via `worker/`) + offline WhatsApp/SMS fallback |
-| **Share-to-Pause SMS Check & Floating Bubble** | Paste SMS in browser | Android Share Intent from Messages/WhatsApp + optional `SYSTEM_ALERT_WINDOW` risk bubble |
+## What to try first
 
----
+1. **A demo call.** Pick **Simple**, tap **डेमो कॉल चलाएं** (Run a demo call) and choose **Fake bank KYC**. The risk meter climbs to 100 and Pause tells you to hang up. Try the normal delivery and family calls too: they stay at 0.
+2. **Live mic.** Tap **Live test: speak like a scammer** and say *"Aapka KYC expire ho gaya hai, OTP batayiye"*. No mic? Tap **Type phrase instead** and type it.
+3. **SMS check.** Tap **SMS जांचें**, paste a suspicious SMS and tap **पढ़कर बताएं**.
+4. **Two-tab call room.** Open **http://localhost:3000/call** in two tabs: **Create room** in one, **Join as Caller** in the other. Pause listens to the caller side.
+5. **Family portal.** Open **http://localhost:3000/family**, enter the 6-digit code shown on Pause's home screen and tap **Get alerts**. A high-risk call sends an alert with the risk points, scam type and time only, never the transcript.
 
-## Architecture & Privacy
+| Simple home | Family portal | Call room |
+| :---: | :---: | :---: |
+| ![Simple home](docs/screenshots/web-simple-home.png) | ![Family portal](docs/screenshots/web-family.png) | ![Call room](docs/screenshots/web-call-room.png) |
 
-| Layer | Design |
+## Features
+
+- **Two modes.** Simple: big text, one mic button, everything spoken. Standard: quiet Material 3 tabs (Home, History, Check SMS, Settings), light and dark themes.
+- **Risk points, not probabilities.** Each matched rule adds fixed points (OTP, UPI PIN, AnyDesk/TeamViewer, KYC threat, CBI/digital arrest, urgency, secrecy, spoken digits), capped at 100. Yellow from 40, red from 70.
+- **Mixed language.** Text is normalised before every rule match, so English, Devanagari, Romanised Hindi and Hinglish all hit the same rules, including spoken digits in both languages. The detected language comes from the transcript, not the UI setting.
+- **Voice commands.** "Pause suno", "Kaat do", "Ye asli hai", "Asli tha", "Report karo", "Ruk jao" / "Band karo", "SMS check", and family setup.
+- **Safe during real calls.** Call audio can never switch protection off: only exact "Kaat do" / "Ye asli hai" work during a call, after a tap or a second "haan". Pause ignores its own voice, and the score only rises during a call unless you mark it safe.
+- **After the call.** Summary, "Was it real?", report to **1930** and **cybercrime.gov.in**, transcripts auto-deleted after 24 hours, parent PIN lock.
+- **Family alerts.** Web Push on `/family`, FCM on Android, WhatsApp/SMS fallback.
+
+| Standard home | Call summary | Settings and PIN lock |
+| :---: | :---: | :---: |
+| ![Standard home](docs/screenshots/standard-home-light.png) | ![Summary](docs/screenshots/standard-summary-dark.png) | ![Settings](docs/screenshots/standard-settings-dark.png) |
+
+## Android APK
+
+Real SIM calls need the Android app (a browser cannot hear a phone call).
+
+1. Download the APK from the latest EAS build (link: _add APK link here_) or build it: `npx eas build -p android --profile preview`.
+2. Install it (allow "Install unknown apps"). On Android 13+, open App info → ⋮ → **Allow restricted settings**.
+3. Settings → Accessibility → **Pause** → On. Allow microphone, phone and notifications.
+4. During a call, put it on **speaker**. The Pause card shows the risk points and the reasons.
+
+The APK is for sideloading. Google Play does not allow Accessibility services to capture call audio.
+
+## Architecture
+
+| Part | What it does |
 | :--- | :--- |
-| **Rules Engine (`src/engine/riskEngine.ts`)** | Deterministic Hindi / Hinglish / English phrase detection (`OTP`, `UPI PIN`, `AnyDesk`, `TeamViewer`, `KYC`, `digital arrest`, `CBI`, extreme urgency, secrecy, plus one-sided user-speech rules when not on speakerphone). Never blocked by network outages. |
-| **Optional LLM Cross-Check** | Only when a Gemini key is set: sends the last 30 seconds of conversation text (not redacted yet) every 10s to `POST /api/analyze` (Express `server/index.js` in Docker, or Cloudflare `worker/` for mobile) using Gemini; final score is `max(ruleScore, llmRisk)`. |
-| **Speech-to-Text (STT) Options** | • **Web:** Browser Web Speech API (`hi-IN` / `en-IN`) + typed command fallback<br>• **Android Real Calls Online:** Sarvam AI `saaras:v4` (`codemix`, scam keyterms) via `/stt`<br>• **Android Real Calls Offline:** Bundled **Vosk** models (`vosk-model-small-hi-0.22` & `vosk-model-small-en-in-0.4`) on-device<br>• **Android Outside Calls:** `expo-speech-recognition` |
-| **Privacy** | Pause keeps no call audio. Each temporary WAV chunk from a real Android call is deleted right after transcription (`deleteChunkFile`); a dev-only debug-audio toggle (off by default, debug builds only) keeps short clips that auto-delete. Text transcripts auto-delete after **24 hours**, and family alerts carry metadata only (`riskScore`, `scamType`, `timestamp`, never transcripts).<br>**What can leave the device:** call audio chunks to Sarvam (only with a Sarvam key), transcript text to Gemini (only with a Gemini key), and browser speech audio to the browser vendor's speech service when Web Speech is used. Text is not redacted yet. Local rules and Vosk run fully on-device. |
+| `src/engine/riskEngine.ts` | Rule engine: normalised text → matched rules → risk points |
+| `src/engine/callSafety.ts` | In-call command gate, self-echo guard, score ratchet |
+| `src/engine/overlayPipeline.ts` | Scoring for the Android call card |
+| `server/index.js` | Express: serves the web app, `/api/*`, `/family` Web Push, `/ws/call` signalling |
+| `worker/` | Cloudflare Worker: Gemini `/analyze`, Sarvam `/stt`, family pairing (KV), FCM |
+| `modules/pause-audio` | Kotlin: Accessibility `AudioRecord` (16 kHz mono PCM16 WAV), Vosk offline STT, call card |
+| `modules/pause-call-state` | Kotlin: call state, foreground service, notifications |
 
----
+External services and fallbacks: [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md).
 
-## Mode Details & Screenshots
+## Privacy
 
-- **Simple Mode:** Voice-first, huge text, one big mic button, everything spoken aloud. Designed for elderly and low-literacy users.
-- **Standard Mode:** Quiet Material 3 experience (adaptive Light & Dark system themes), bottom tabs (`Home`, `History`, `Check SMS`, `Settings`), heads-up notifications with action buttons, live ongoing risk notification, and tap-first workflows.
+- Pause keeps no call audio. Each temporary WAV chunk is deleted right after transcription. A dev-only debug-audio switch (off by default, debug builds only) keeps short clips that auto-delete.
+- Transcripts stay on the device and auto-delete after 24 hours. Family alerts carry risk points, scam type and time only.
+- **What can leave the device:** audio chunks to Sarvam (when Sarvam STT is used), transcript text to Gemini (when the AI check is used), and browser speech audio to the browser vendor's speech service when Web Speech is used. Text is **not redacted yet**.
+- Local rules and Vosk run fully on the device.
 
-### More Screenshots (Mode Selection, Simple Mode & Standard Mode)
+## Limitations
 
-| Mode Selection (Spoken in Hindi) | Standard Home (Light) | History — Last 24h (Light) |
-| :---: | :---: | :---: |
-| ![Mode Selection](docs/screenshots/mode-selection.png) | ![Standard Home](docs/screenshots/standard-home-light.png) | ![Standard History](docs/screenshots/standard-history-light.png) |
+- **Real SIM-call transcription is experimental** and depends on the handset's audio routing. Android 10+ does not give normal apps the call audio; Pause records the phone's microphone hearing the speakerphone through an Accessibility service. What we found on a real call:
+  - Online (Sarvam) transcripts were fluent Hindi that did not match what was said. Sarvam returns invented text for non-speech audio (we saw it in the web test too), and Pause was boosting the background noise between words by up to 12 dB. Noise is no longer boosted.
+  - "Prefer on-device offline STT" switched Google's on-device recognizer, not Vosk, and that recognizer is silenced during calls. It now sends real-call audio to Vosk. The Vosk call card also never ended an utterance because silent packets were dropped; they are now sent as silence.
+  - Voice commands fired on their own because, during a call, any phrase was treated as a command and matching was loose. Now only exact, confirmed "Kaat do" / "Ye asli hai" work during calls.
+  - These fixes have not yet been re-tested on a real phone.
+- **Not tested on these devices yet:** Pixel, Samsung, Xiaomi/Redmi/POCO, OnePlus/OPPO/Realme. All are pending.
+- No measured accuracy figures. No bank integration, payment blocking or verified caller ID. No iOS call support.
+- The block list is only a list on the phone of numbers you marked from a call summary. Pause never rejects or blocks a call; its call screening always lets calls through.
+- The Worker's KV namespace ID in `worker/wrangler.toml` is a placeholder; the Docker web app does not need it.
 
-| Call Summary (Dark) | Check SMS (Light) | Settings & Parent PIN Lock (Dark) |
-| :---: | :---: | :---: |
-| ![Standard Summary](docs/screenshots/standard-summary-dark.png) | ![Standard SMS Check](docs/screenshots/standard-sms-light.png) | ![Standard Settings](docs/screenshots/standard-settings-dark.png) |
+## Optional keys
 
----
+Copy `.env.example` to `.env`, fill in what you have, then `docker compose up --build`:
 
-## Building the Android APK
+- `GEMINI_API_KEY`, `GEMINI_MODEL`: AI second opinion on `/api/analyze`.
+- `SARVAM_API_KEY`: Sarvam saaras:v4 speech-to-text on `/api/stt`.
+- `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`: fixed Web Push keys (a temporary pair is made otherwise).
+- `EXPO_PUBLIC_WORKER_URL`: your own Worker; set it empty to use this server's `/api` instead of the hosted Worker.
 
-### Distribution Policy Note (Sideloading APK vs. Google Play)
+Worker secrets: see `worker/.dev.vars.example` (`npx wrangler secret put <NAME>`).
 
-> **Important:** **The Android build is distributed for sideloading (APK).**  
-> Starting with Android 10, ordinary third-party apps receive silence from the microphone during an active cellular call (`MODE_IN_CALL`), and Google's on-device `SpeechRecognizer` runs in a separate Google app so it also receives silence during calls. Pause uses `PauseAccessibilityService` with `AudioRecord` + a top accessibility indicator overlay to capture speakerphone call audio locally without saving any audio.  
-> **Google Play does not allow Accessibility Services to be used for capturing call audio**, so an eventual Google Play release would require an **OEM preinstall/allowlist agreement** or **telecom/carrier partnership**.
+## Develop
 
-### Tested Devices Compatibility Matrix
+```bash
+npm ci
+npm run typecheck
+npm test
+npx expo start --web
+```
 
-Use **Settings → Speakerphone call-mic test** to verify hardware behavior on each handset:
+## How we used Wispr Flow
 
-| Brand | Model / SoC | Android Version | Accessibility Call Audio Status | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| Google | Pixel *(untested — pending device check)* | Android 13 / 14 / 15 | **Pending test** | Standard AOSP `VOICE_RECOGNITION` Accessibility behavior; Android 13+ requires **Allow restricted settings** after APK sideload |
-| Samsung | Galaxy M / A / S series *(untested — pending device check)* | Android 12 / 13 / 14 (One UI) | **Pending test** | Verify `Installed apps > Pause > On`; some carriers silence upstream voice HAL regardless of Accessibility |
-| Xiaomi / Redmi / POCO | HyperOS / MIUI *(untested — pending device check)* | Android 12 / 13 / 14 | **Pending test** | Enable Accessibility (`Downloaded apps > Pause`) and lock Pause in Recents / disable MIUI battery saver |
-| OnePlus / OPPO / Realme | ColorOS / OxygenOS *(untested — pending device check)* | Android 13 / 14 | **Pending test** | May require **Allow restricted settings** in App Info `⋮` menu before enabling Accessibility |
+_Add how the team used Wispr Flow while building Pause._
 
-*(If audio levels stay flat for 8 seconds even with Accessibility enabled, Pause automatically detects the hardware restriction and prompts the dual-phone speakerphone setup.)*
+## Team
 
-### Steps to Build & Run Android APK + Cloudflare Worker
+_Add team members here._
 
-1. **Install dependencies & run verification suite:**
-   ```bash
-   npm install
-   npm run typecheck
-   npm test
-   ```
-2. **Build standalone Android APK with EAS:**
-   ```bash
-   npx eas build -p android --profile preview
-   ```
-   Or build a Dev Client APK / production AAB:
-   ```bash
-   npx eas build -p android --profile development
-   npx eas build -p android --profile production
-   ```
-3. **Optional Cloudflare Worker (`/worker`) for Mobile Family Alerts & Cloud AI/STT:**
-   - Replace `REPLACE_WITH_YOUR_KV_NAMESPACE_ID` in `worker/wrangler.toml` after running `npx wrangler kv namespace create PAUSE_KV`.
-   - Set secrets via Wrangler (`GEMINI_API_KEY`, `SARVAM_API_KEY`, `FIREBASE_SERVICE_ACCOUNT_JSON`).
-   - Run `cd worker && npm install && npx wrangler deploy`, then paste your Worker URL into **Settings** inside the Pause app.
-4. **Optional Firebase Push (`google-services.json`):**
-   - Place `google-services.json` (Android package `com.pause.guardian`) in the project root before building with EAS. Without it, Pause builds cleanly and falls back to the local/Worker alert feed plus WhatsApp/SMS composer.
+## Links
 
----
-
-## Repository Structure
-
-- `App.tsx`, `index.ts`, `app.json`, `app.config.js`, `eas.json` — Expo SDK 58 entrypoint (Android + Web), phone-frame layout, permissions, and EAS profiles.
-- `server/` — Lightweight Node/Express server (`server/index.js`) serving `dist/` and exposing optional `POST /api/analyze`, `POST /api/stt`, and `GET /api/config`.
-- `Dockerfile`, `docker-compose.yml`, `.dockerignore`, `.env.example` — Zero-config Docker runner for judges.
-- `worker/` — Cloudflare Worker proxy for Gemini, 6-digit family pairing KV store, Sarvam STT, and FCM HTTP v1 push notifications.
-- `src/constants/app.ts` — Single constants file holding app identity, helpline (`1930`), and wake-word variants.
-- `src/engine/` — `riskEngine.ts`, `voiceCommands.ts`, `modeHelpers.ts`, `navigationHistory.ts`.
-- `src/context/PauseContext.tsx` & `src/services/` — Shared state, cross-platform Web/Native shims (`.native.ts` / `.web.ts` / `.ts`), Web Speech API support, and TTS/haptics adapters.
-- `src/ui/` — Shared onboarding/PIN modals, **Simple Mode**, and **Standard Mode** screens.
-- `modules/pause-audio/` & `modules/pause-call-state/` — Local Expo Kotlin native modules for Accessibility call capture, CallScreeningService, foreground notifications, and overlay bubbles (with `.web.ts` stubs for browser builds).
-- `demo-calls.json` — The 4 scripted demo calls (Fake Bank KYC, Digital Arrest, Normal Delivery, Normal Family).
+- Demo video (YouTube): _add link_
+- Pitch deck (PDF): _add link_
+- Live link: _add link_
