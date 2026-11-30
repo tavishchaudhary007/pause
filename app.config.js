@@ -6,7 +6,11 @@ const path = require('path');
  * automatically when google-services.json is placed in the project root.
  */
 module.exports = ({ config }) => {
-  const hasGoogleServices = fs.existsSync(path.join(__dirname, 'google-services.json'));
+  // EAS builds: google-services.json is git-ignored, so pass it as an EAS file env var
+  // named GOOGLE_SERVICES_JSON (Expo push on Android needs Firebase).
+  const googleServicesFile =
+    process.env.GOOGLE_SERVICES_JSON || path.join(__dirname, 'google-services.json');
+  const hasGoogleServices = fs.existsSync(googleServicesFile);
   const basePlugins = (config.plugins || []).filter((entry) => {
     const name = Array.isArray(entry) ? entry[0] : entry;
     return (
@@ -44,7 +48,7 @@ module.exports = ({ config }) => {
     slug: config.slug || 'pause',
     android: {
       ...config.android,
-      ...(hasGoogleServices ? { googleServicesFile: './google-services.json' } : {}),
+      ...(hasGoogleServices ? { googleServicesFile } : {}),
     },
     plugins,
   };
