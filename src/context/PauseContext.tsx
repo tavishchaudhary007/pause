@@ -3210,7 +3210,9 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     if (Platform.OS === 'web') {
       void fetchWebServerConfig().then((cfg) => {
         if (cfg) {
-          setSttConfigured(cfg.sttConfigured);
+          // Sarvam is available when the local server has a key or a Worker URL is set
+          // (the Worker holds the Sarvam key). Failures fall back to browser speech.
+          setSttConfigured(cfg.sttConfigured || Boolean(settingsRef.current.workerUrl.trim()));
           setVapidPublicKey(cfg.vapidPublicKey);
           if (!cfg.aiConfigured && !settingsRef.current.workerUrl.trim()) {
             setAiKeyNotSetBanner(true);

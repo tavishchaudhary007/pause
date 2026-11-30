@@ -233,6 +233,8 @@ export async function transcribeBlobWithServerStt(params: {
   blob: Blob;
   filename?: string;
   timeoutMs?: number;
+  /** When set, the chunk goes to the Worker's /stt (Sarvam key on Cloudflare). */
+  workerUrl?: string;
 }): Promise<WorkerSttResult> {
   if (!isBrowserRuntime()) {
     return {
@@ -247,7 +249,8 @@ export async function transcribeBlobWithServerStt(params: {
   try {
     const form = new FormData();
     form.append('file', params.blob, params.filename ?? 'chunk.webm');
-    const res = await fetch('/api/stt', {
+    const endpoint = resolveEndpointUrl(params.workerUrl ?? '', '/stt') ?? '/api/stt';
+    const res = await fetch(endpoint, {
       method: 'POST',
       body: form,
       signal: controller.signal,

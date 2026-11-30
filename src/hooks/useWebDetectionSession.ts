@@ -434,6 +434,7 @@ export function useWebDetectionSession(params: Params) {
               const sttRes = await transcribeBlobWithServerStt({
                 blob,
                 filename: 'live-chunk.webm',
+                workerUrl: workerUrlRef.current,
               });
               if (cancelled) return;
 
