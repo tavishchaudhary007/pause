@@ -52,7 +52,7 @@ Open **http://localhost:3000**.
 
 Real SIM calls need the Android app (a browser cannot hear a phone call).
 
-1. Download the APK from the latest EAS build (link: _add APK link here_) or build it: `npx eas build -p android --profile preview`.
+1. Download the [preview APK](https://expo.dev/artifacts/eas/wW0w9z33SaVYG87beVnEAJd9_xi1WlA9CsSOh5R1C8k.apk) (EAS build, 30 Nov 2026) or build it: `npx eas build -p android --profile preview`.
 2. Install it (allow "Install unknown apps"). On Android 13+, open App info → ⋮ → **Allow restricted settings**.
 3. Settings → Accessibility → **Pause** → On. Allow microphone, phone and notifications.
 4. During a call, put it on **speaker**. The Pause card shows the risk points and the reasons.
