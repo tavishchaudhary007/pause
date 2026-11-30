@@ -74,9 +74,9 @@ docker compose up --build
 | Layer | Design |
 | :--- | :--- |
 | **Rules Engine (`src/engine/riskEngine.ts`)** | Deterministic Hindi / Hinglish / English phrase detection (`OTP`, `UPI PIN`, `AnyDesk`, `TeamViewer`, `KYC`, `digital arrest`, `CBI`, extreme urgency, secrecy, plus one-sided user-speech rules when not on speakerphone). Never blocked by network outages. |
-| **Optional LLM Cross-Check** | Sends the last 30 seconds of anonymized conversation text every 10s to `POST /api/analyze` (Express `server/index.js` in Docker, or Cloudflare `worker/` for mobile) using Gemini; final score is `max(ruleScore, llmRisk)`. |
+| **Optional LLM Cross-Check** | Only when a Gemini key is set: sends the last 30 seconds of conversation text (not redacted yet) every 10s to `POST /api/analyze` (Express `server/index.js` in Docker, or Cloudflare `worker/` for mobile) using Gemini; final score is `max(ruleScore, llmRisk)`. |
 | **Speech-to-Text (STT) Options** | • **Web:** Browser Web Speech API (`hi-IN` / `en-IN`) + typed command fallback<br>• **Android Real Calls Online:** Sarvam AI `saaras:v4` (`codemix`, scam keyterms) via `/stt`<br>• **Android Real Calls Offline:** Bundled **Vosk** models (`vosk-model-small-hi-0.22` & `vosk-model-small-en-in-0.4`) on-device<br>• **Android Outside Calls:** `expo-speech-recognition` |
-| **Strict Privacy** | **Zero audio is ever stored.** Every temporary 5-second WAV chunk captured during a real Android call is deleted immediately after transcription (`deleteChunkFile`). Text transcripts auto-delete after **24 hours**, and family alerts transmit metadata only (`riskScore`, `scamType`, `timestamp` — never transcripts). |
+| **Privacy** | Pause keeps no call audio. Each temporary WAV chunk from a real Android call is deleted right after transcription (`deleteChunkFile`); a dev-only debug-audio toggle (off by default, debug builds only) keeps short clips that auto-delete. Text transcripts auto-delete after **24 hours**, and family alerts carry metadata only (`riskScore`, `scamType`, `timestamp`, never transcripts).<br>**What can leave the device:** call audio chunks to Sarvam (only with a Sarvam key), transcript text to Gemini (only with a Gemini key), and browser speech audio to the browser vendor's speech service when Web Speech is used. Text is not redacted yet. Local rules and Vosk run fully on-device. |
 
 ---
 
