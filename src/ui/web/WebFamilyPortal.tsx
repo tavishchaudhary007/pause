@@ -5,6 +5,7 @@ import { FadeRiseView } from '../../components/Motion';
 import { usePause } from '../../hooks/usePause';
 import { SCAM_TYPE_LABELS } from '../../i18n/strings';
 import {
+  fetchFamilyAlertsFromWorker,
   fetchWebFamilyAlerts,
   fetchWebServerConfig,
   subscribeWebFamilyAlerts,
@@ -54,6 +55,68 @@ export function WebFamilyPortal() {
     }
   }, []);
 
+  // Seen alert ids: a new one shows a browser notification (when allowed and no Web Push
+  // subscription already shows it from the service worker).
+  const seenIdsRef = React.useRef<Set<string> | null>(null);
+  const hasPushSubRef = React.useRef(false);
+  const sseOpenRef = React.useRef(false);
+
+  const addAlerts = useCallback((items: FamilyAlertItem[], notify: boolean) => {
+    if (items.length === 0) return;
+    // One alert can arrive from this server and from the Worker with different ids;
+    // the same timestamp + risk means the same alert.
+    const seen = seenIdsRef.current ?? new Set<string>();
+    const keyOf = (x: FamilyAlertItem) => `${x.timestamp}:${x.riskScore}`;
+    const fresh = items.filter((x) => !seen.has(x.id) && !seen.has(keyOf(x)));
+    fresh.forEach((x) => {
+      seen.add(x.id);
+      seen.add(keyOf(x));
+    });
+    seenIdsRef.current = seen;
+    if (fresh.length === 0) return;
+    setAlerts((prev) =>
+      [...fresh, ...prev.filter((p) => !fresh.some((f) => f.id === p.id))].sort(
+        (a, b) => b.timestamp - a.timestamp
+      )
+    );
+    if (
+      notify &&
+      !hasPushSubRef.current &&
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted'
+    ) {
+      for (const item of fresh) {
+        try {
+          new Notification('Pause safety alert', {
+            body: `${item.message} (risk ${item.riskScore}/100)`,
+            tag: item.id,
+          });
+        } catch {}
+      }
+    }
+  }, []);
+
+  // Live updates: SSE from this server, plus polling every 10 s as a fallback when the
+  // stream drops, and for alerts that went through the Cloudflare Worker (phone app).
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !/^\d{6}$/.test(subscribedCode)) return;
+    let cancelled = false;
+    const poll = async () => {
+      const lists: FamilyAlertItem[][] = [];
+      if (!sseOpenRef.current) lists.push(await fetchWebFamilyAlerts(subscribedCode));
+      if (settings.workerUrl.trim()) {
+        lists.push(await fetchFamilyAlertsFromWorker(settings.workerUrl, subscribedCode));
+      }
+      if (!cancelled) addAlerts(lists.flat(), seenIdsRef.current !== null);
+    };
+    void poll();
+    const id = setInterval(() => void poll(), 10_000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [subscribedCode, settings.workerUrl, addAlerts]);
+
   // Keep live SSE alert stream open while this tab is subscribed.
   useEffect(() => {
     if (Platform.OS !== 'web' || !/^\d{6}$/.test(subscribedCode) || typeof EventSource === 'undefined') {
@@ -61,6 +124,13 @@ export function WebFamilyPortal() {
     }
 
     const es = new EventSource(`/api/family/stream?code=${encodeURIComponent(subscribedCode)}`);
+    es.onopen = () => {
+      sseOpenRef.current = true;
+    };
+    es.onerror = () => {
+      // EventSource reconnects by itself; polling covers the gap.
+      sseOpenRef.current = false;
+    };
     es.addEventListener('alert', (ev) => {
       try {
         const parsed = JSON.parse((ev as MessageEvent).data) as {
@@ -80,19 +150,17 @@ export function WebFamilyPortal() {
           message: parsed.message,
           deliveredVia: 'web_push',
         };
-        setAlerts((prev) => {
-          if (prev.some((x) => x.id === nextItem.id)) return prev;
-          return [nextItem, ...prev];
-        });
+        addAlerts([nextItem], true);
       } catch {
         // Ignore malformed frame
       }
     });
 
     return () => {
+      sseOpenRef.current = false;
       es.close();
     };
-  }, [subscribedCode]);
+  }, [subscribedCode, addAlerts]);
 
   const handleGetAlerts = async () => {
     triggerLightHaptic();
@@ -135,6 +203,7 @@ export function WebFamilyPortal() {
                   applicationServerKey: urlBase64ToUint8Array(publicKey) as unknown as BufferSource,
                 }));
               pushSubscriptionJson = sub.toJSON();
+              hasPushSubRef.current = true;
               webPushStatus = 'Web Push + live stream subscribed';
             } else {
               webPushStatus = 'Service worker registered (allow notifications for background push)';

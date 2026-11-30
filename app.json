@@ -50,6 +50,12 @@
           ]
         }
       ],
+      [
+        "expo-notifications",
+        {
+          "defaultChannel": "family-alerts"
+        }
+      ],
       "expo-audio",
       "expo-font",
       "expo-share-intent",

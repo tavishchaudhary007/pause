@@ -328,7 +328,8 @@ export async function registerPairingCodeOnWorker(
 export async function joinFamilyPairingOnWorker(
   workerUrl: string,
   code: string,
-  fcmToken: string
+  fcmToken: string,
+  expoPushToken?: string
 ): Promise<boolean> {
   const base = cleanBaseUrl(workerUrl);
   if (!base || !/^\d{6}$/.test(code)) return false;
@@ -336,7 +337,7 @@ export async function joinFamilyPairingOnWorker(
     const res = await fetch(`${base}/pair/join`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code, fcmToken }),
+      body: JSON.stringify({ code, fcmToken, expoPushToken: expoPushToken || undefined }),
     });
     return res.ok;
   } catch {

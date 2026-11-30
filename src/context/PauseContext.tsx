@@ -46,6 +46,7 @@ import {
   type SttFallbackReason,
 } from '../engine/modeHelpers';
 import { matchWakePhrase, WAKE_NO_SPEECH_MS } from '../engine/wakePhrase';
+import { registerFamilyExpoPushToken, subscribeFamilyNotifications } from '../services/familyPush';
 import {
   createInCallCommandGate,
   createInterimRuleConfirmer,
@@ -327,6 +328,8 @@ type PauseContextValue = {
   wakeDebug: { level: number; heard: string };
   /** True after 8 s of home listening with no speech. */
   wakeNoSpeechHint: boolean;
+  /** Family alert opened from a phone notification tap. */
+  focusedFamilyAlertId: string | null;
   confirmInCallCommand: () => Promise<void>;
   cancelInCallCommand: () => void;
   vapidPublicKey: string;
@@ -473,6 +476,9 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   // Home-screen wake listening ("Pause suno"): dev line + no-speech hint.
   const [wakeDebug, setWakeDebug] = useState<{ level: number; heard: string }>({ level: 0, heard: '' });
   const [wakeNoSpeechHint, setWakeNoSpeechHint] = useState(false);
+  // Family phone: alert opened from a notification tap (highlighted on the family screen).
+  const [focusedFamilyAlertId, setFocusedFamilyAlertId] = useState<string | null>(null);
+  const refreshFamilyAlertsRef = useRef<(() => Promise<void>) | null>(null);
   const wakeLevelRef = useRef({ last: 0, loggedAt: 0, uiAt: 0 });
   const lastWakeAtRef = useRef(0);
   const wakeNoSpeechTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -3618,6 +3624,37 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     }
   }, [hasShareIntent, shareIntent, resetShareIntent, analyzeSmsText]);
 
+  // Expo push (family phone): re-register the token at start (it can change), refresh
+  // the alert list when one arrives, and open the family screen on a tapped alert.
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const s = settingsRef.current;
+    if (s.familyModeActive && /^\d{6}$/.test(s.pairedFamilyCode) && s.workerUrl.trim()) {
+      void registerFamilyExpoPushToken().then((expoToken) => {
+        if (expoToken) {
+          void joinFamilyPairingOnWorker(
+            settingsRef.current.workerUrl,
+            settingsRef.current.pairedFamilyCode,
+            settingsRef.current.fcmToken || '',
+            expoToken
+          );
+        }
+      });
+    }
+    const unsub = subscribeFamilyNotifications({
+      onTap: ({ alertId }) => {
+        setFocusedFamilyAlertId(alertId || null);
+        navigate('family_mode');
+        void refreshFamilyAlertsRef.current?.();
+      },
+      onReceive: () => {
+        void refreshFamilyAlertsRef.current?.();
+      },
+    });
+    return unsub;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // FCM push alert subscription (when Firebase is configured via google-services.json).
   useEffect(() => {
     void getDeviceFcmTokenSafe().then((token) => {
@@ -3658,8 +3695,16 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       if (token && token !== settingsRef.current.fcmToken) {
         updateSettings({ fcmToken: token });
       }
+      // Phone notifications: ask permission and register this phone's Expo push token
+      // with the pairing, so alerts arrive without opening the app.
+      const expoToken = (await registerFamilyExpoPushToken()) ?? '';
       if (settingsRef.current.workerUrl.trim()) {
-        const ok = await joinFamilyPairingOnWorker(settingsRef.current.workerUrl, clean, token);
+        const ok = await joinFamilyPairingOnWorker(
+          settingsRef.current.workerUrl,
+          clean,
+          token,
+          expoToken
+        );
         const remoteAlerts = await fetchFamilyAlertsFromWorker(
           settingsRef.current.workerUrl,
           clean
@@ -3685,6 +3730,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
     }
     setFamilyAlerts(loadFamilyAlerts());
   }, []);
+  refreshFamilyAlertsRef.current = refreshFamilyAlerts;
 
   const simulateTestFamilyAlert = useCallback(() => {
     const s = settingsRef.current;
@@ -3884,6 +3930,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       inCallPendingCommand,
       wakeDebug,
       wakeNoSpeechHint,
+      focusedFamilyAlertId,
       confirmInCallCommand,
       cancelInCallCommand,
       vapidPublicKey,
@@ -3994,6 +4041,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       inCallPendingCommand,
       wakeDebug,
       wakeNoSpeechHint,
+      focusedFamilyAlertId,
       confirmInCallCommand,
       cancelInCallCommand,
       vapidPublicKey,

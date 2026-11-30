@@ -22,10 +22,19 @@ export function FamilyModeScreen() {
     firebaseReady,
     linkFamilyPairingCode,
     refreshFamilyAlerts,
+    focusedFamilyAlertId,
     simulateTestFamilyAlert,
     sendFallbackWhatsApp,
     sendFallbackSms,
   } = usePause();
+
+  // Family dashboard updates by itself (push also refreshes it on arrival).
+  React.useEffect(() => {
+    const id = setInterval(() => {
+      void refreshFamilyAlerts();
+    }, 10_000);
+    return () => clearInterval(id);
+  }, [refreshFamilyAlerts]);
 
   const { colors, spacing, radius, font } = usePauseTheme();
   const insets = useSystemInsets();
@@ -218,6 +227,7 @@ export function FamilyModeScreen() {
                 style={[
                   styles.alertRow,
                   idx > 0 && { borderTopWidth: 1, borderTopColor: colors.hairline },
+                  item.id === focusedFamilyAlertId && { borderWidth: 2, borderColor: risk.color, borderRadius: 12 },
                 ]}
               >
                 <View style={styles.rowBetween}>

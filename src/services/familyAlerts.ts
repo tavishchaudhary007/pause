@@ -71,15 +71,29 @@ export async function dispatchFamilyAlert(params: {
   const online = await isInternetOnline();
 
   if (online && params.settings.workerUrl.trim()) {
-    const res = await sendFamilyAlertToWorker({
-      workerUrl: params.settings.workerUrl,
-      code: params.settings.pairingCode,
-      riskScore: params.riskScore,
-      scamType: params.scamType,
-      timestamp,
-      displayName,
-      message,
-    });
+    const isBrowser = typeof window !== 'undefined' && typeof document !== 'undefined';
+    const [res] = await Promise.all([
+      sendFamilyAlertToWorker({
+        workerUrl: params.settings.workerUrl,
+        code: params.settings.pairingCode,
+        riskScore: params.riskScore,
+        scamType: params.scamType,
+        timestamp,
+        displayName,
+        message,
+      }),
+      // Web: also tell this server, so its /family dashboard (SSE) and Web Push fire.
+      isBrowser
+        ? sendWebFamilyAlert({
+            code: params.settings.pairingCode,
+            riskScore: params.riskScore,
+            scamType: params.scamType,
+            timestamp,
+            displayName,
+            message,
+          })
+        : Promise.resolve(null),
+    ]);
     if (res.ok) {
       return { status: 'sent', message };
     }

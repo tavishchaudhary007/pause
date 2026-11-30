@@ -20,6 +20,8 @@ export interface Env {
   FIREBASE_SERVICE_ACCOUNT_JSON?: string;
   /** Comma-separated list of extra allowed origins, e.g. "https://my-app.pages.dev" */
   ALLOWED_ORIGINS?: string;
+  /** Optional Expo access token (only if "enhanced push security" is on for the project). */
+  EXPO_ACCESS_TOKEN?: string;
 }
 
 const VALID_SCAM_TYPES = [
@@ -52,9 +54,75 @@ type PairingRecord = {
   code: string;
   displayName?: string;
   familyToken?: string;
+  /** Expo push tokens of every paired family phone. */
+  expoTokens?: string[];
   createdAt: number;
   updatedAt: number;
 };
+
+const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
+
+const SCAM_LABELS_EN: Record<ScamType, string> = {
+  fake_bank_kyc: 'Fake Bank / KYC',
+  electricity_cutoff: 'Electricity Cutoff',
+  digital_arrest: 'Fake Police / Digital Arrest',
+  courier_customs: 'Courier / Customs',
+  family_emergency: 'Family Emergency',
+  investment: 'Investment',
+  none: 'Suspicious Call',
+};
+
+function isExpoPushToken(token: unknown): token is string {
+  return typeof token === 'string' && /^Expo(nent)?PushToken\[[^\]]+\]$/.test(token.trim());
+}
+
+/**
+ * Sends a family alert to every Expo token. Payload: name, scam type, risk points and
+ * the alert id only, never transcript text or audio. Never throws.
+ */
+async function sendExpoFamilyPush(
+  env: Env,
+  tokens: string[],
+  alert: { id: string; code: string; displayName: string; scamType: ScamType; riskScore: number }
+): Promise<{ sent: number; failed: number; invalidTokens: string[] }> {
+  const valid = Array.from(new Set(tokens.filter(isExpoPushToken)));
+  if (valid.length === 0) return { sent: 0, failed: 0, invalidTokens: [] };
+  const name = alert.displayName.trim() || 'Your family member';
+  const body = `${name} may be on a scam call (${SCAM_LABELS_EN[alert.scamType]}, risk ${alert.riskScore}/100). Call them before they share an OTP or money.`;
+  const messages = valid.map((to) => ({
+    to,
+    title: 'Pause safety alert',
+    body,
+    sound: 'default',
+    priority: 'high',
+    channelId: 'family-alerts',
+    data: { type: 'family_alert', alertId: alert.id, code: alert.code },
+  }));
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
+  if (env.EXPO_ACCESS_TOKEN) headers.Authorization = `Bearer ${env.EXPO_ACCESS_TOKEN}`;
+  try {
+    const res = await fetch(EXPO_PUSH_URL, { method: 'POST', headers, body: JSON.stringify(messages) });
+    const json = (await res.json().catch(() => ({}))) as {
+      data?: Array<{ status?: string; details?: { error?: string } }>;
+    };
+    const tickets = Array.isArray(json.data) ? json.data : [];
+    let sent = 0;
+    let failed = 0;
+    const invalidTokens: string[] = [];
+    valid.forEach((token, i) => {
+      const ticket = tickets[i];
+      if (ticket?.status === 'ok') {
+        sent += 1;
+      } else {
+        failed += 1;
+        if (ticket?.details?.error === 'DeviceNotRegistered') invalidTokens.push(token);
+      }
+    });
+    return { sent, failed, invalidTokens };
+  } catch {
+    return { sent: 0, failed: valid.length, invalidTokens: [] };
+  }
+}
 
 type AlertPayload = {
   code?: string;
@@ -603,6 +671,7 @@ async function handlePairCreate(request: Request, env: Env): Promise<Response> {
     code,
     displayName: body.displayName?.trim() || existing?.displayName || '',
     familyToken: existing?.familyToken,
+    expoTokens: existing?.expoTokens,
     createdAt: existing?.createdAt ?? Date.now(),
     updatedAt: Date.now(),
   };
@@ -621,6 +690,7 @@ async function handlePairJoin(request: Request, env: Env): Promise<Response> {
   const body = (await request.json().catch(() => ({}))) as {
     code?: string;
     fcmToken?: string;
+    expoPushToken?: string;
   };
   const code = String(body.code ?? '').trim();
   if (!/^\d{6}$/.test(code)) {
@@ -634,6 +704,12 @@ async function handlePairJoin(request: Request, env: Env): Promise<Response> {
     code,
     displayName: existing?.displayName || '',
     familyToken: body.fcmToken?.trim() || existing?.familyToken,
+    expoTokens: Array.from(
+      new Set([
+        ...(existing?.expoTokens ?? []),
+        ...(isExpoPushToken(body.expoPushToken) ? [body.expoPushToken.trim()] : []),
+      ])
+    ).slice(-10),
     createdAt: existing?.createdAt ?? Date.now(),
     updatedAt: Date.now(),
   };
@@ -642,7 +718,12 @@ async function handlePairJoin(request: Request, env: Env): Promise<Response> {
     expirationTtl: 60 * 60 * 24 * 30,
   });
 
-  return jsonResponse({ ok: true, code, fcmLinked: Boolean(record.familyToken) });
+  return jsonResponse({
+    ok: true,
+    code,
+    fcmLinked: Boolean(record.familyToken),
+    expoLinked: (record.expoTokens ?? []).length > 0,
+  });
 }
 
 async function handleAlertSend(request: Request, env: Env): Promise<Response> {
@@ -705,11 +786,29 @@ async function handleAlertSend(request: Request, env: Env): Promise<Response> {
     });
   }
 
+  // Phone notifications via Expo Push. A failure never blocks the alert: it is already
+  // in the KV feed the dashboard reads.
+  const expoResult = await sendExpoFamilyPush(env, pair?.expoTokens ?? [], {
+    id: alertEntry.id,
+    code,
+    displayName: body.displayName?.trim() || pair?.displayName?.trim() || '',
+    scamType,
+    riskScore,
+  });
+  if (pair && expoResult.invalidTokens.length > 0) {
+    const kept = (pair.expoTokens ?? []).filter((t) => !expoResult.invalidTokens.includes(t));
+    await env.PAUSE_KV.put(`pair:${code}`, JSON.stringify({ ...pair, expoTokens: kept, updatedAt: Date.now() }), {
+      expirationTtl: 60 * 60 * 24 * 30,
+    });
+  }
+
   return jsonResponse({
     ok: true,
     alertId: alertEntry.id,
     fcmSent: fcmResult.sent,
     fcmDetail: fcmResult.detail,
+    expoPushSent: expoResult.sent,
+    expoPushFailed: expoResult.failed,
   });
 }
 

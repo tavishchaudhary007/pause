@@ -7,6 +7,7 @@ const express = require('express');
 const multer = require('multer');
 const webpush = require('web-push');
 const { WebSocketServer } = require('ws');
+const { isExpoPushToken, sendExpoFamilyPush } = require('./expoPush');
 
 const VALID_SCAM_TYPES = [
   'fake_bank_kyc',
@@ -80,6 +81,7 @@ function createFamilyStore(storePath) {
   const state = {
     subscriptions: new Map(), // code -> Map<endpoint, subscription>
     alerts: new Map(), // code -> Alert[]
+    expoTokens: new Map(), // code -> Set<ExpoPushToken>
   };
 
   if (storePath) {
@@ -96,6 +98,11 @@ function createFamilyStore(storePath) {
                 }
               }
               state.subscriptions.set(code, map);
+            }
+          }
+          for (const [code, list] of Object.entries(parsed.expoTokens || {})) {
+            if (/^\d{6}$/.test(code) && Array.isArray(list)) {
+              state.expoTokens.set(code, new Set(list.filter(isExpoPushToken)));
             }
           }
           for (const [code, list] of Object.entries(parsed.alerts || {})) {
@@ -116,12 +123,16 @@ function createFamilyStore(storePath) {
       const serializable = {
         subscriptions: {},
         alerts: {},
+        expoTokens: {},
       };
       for (const [code, map] of state.subscriptions.entries()) {
         serializable.subscriptions[code] = Array.from(map.values());
       }
       for (const [code, list] of state.alerts.entries()) {
         serializable.alerts[code] = list.slice(0, 30);
+      }
+      for (const [code, set] of state.expoTokens.entries()) {
+        serializable.expoTokens[code] = Array.from(set);
       }
       fs.writeFileSync(storePath, JSON.stringify(serializable, null, 2), 'utf8');
     } catch {
@@ -161,6 +172,25 @@ function createFamilyStore(storePath) {
     },
     getAlerts(code) {
       return state.alerts.get(code) || [];
+    },
+    addExpoToken(code, token) {
+      let set = state.expoTokens.get(code);
+      if (!set) {
+        set = new Set();
+        state.expoTokens.set(code, set);
+      }
+      set.add(token);
+      persist();
+      return set.size;
+    },
+    getExpoTokens(code) {
+      return Array.from(state.expoTokens.get(code) || []);
+    },
+    removeExpoToken(code, token) {
+      const set = state.expoTokens.get(code);
+      if (!set) return;
+      set.delete(token);
+      persist();
     },
   };
 }
@@ -277,6 +307,21 @@ function createPauseServerApp(options = {}) {
     });
   });
 
+  // Family phone registers its Expo push token for a pairing code.
+  app.post('/api/family/expo-token', (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    const token = typeof body.token === 'string' ? body.token.trim() : '';
+    if (!/^\d{6}$/.test(code)) {
+      return res.status(400).json({ error: 'Valid 6-digit pairing code required' });
+    }
+    if (!isExpoPushToken(token)) {
+      return res.status(400).json({ error: 'Valid Expo push token required' });
+    }
+    const tokenCount = familyStore.addExpoToken(code, token);
+    return res.json({ ok: true, code, tokenCount });
+  });
+
   app.get('/api/family/alerts', (req, res) => {
     const code = typeof req.query.code === 'string' ? req.query.code.trim() : '';
     if (!/^\d{6}$/.test(code)) {
@@ -391,10 +436,22 @@ function createPauseServerApp(options = {}) {
       );
     }
 
+    // Phone notifications through the Expo Push API. A failure never blocks the alert:
+    // it is already stored and streamed to the dashboard above.
+    const expoResult = await sendExpoFamilyPush(familyStore.getExpoTokens(code), alert, {
+      fetch: options.fetch,
+      accessToken: readOptionalSecret('EXPO_ACCESS_TOKEN'),
+    });
+    for (const bad of expoResult.invalidTokens) {
+      familyStore.removeExpoToken(code, bad);
+    }
+
     return res.json({
       ok: true,
       pushSent,
       pushFailed,
+      expoPushSent: expoResult.sent,
+      expoPushFailed: expoResult.failed,
       alert,
     });
   });
