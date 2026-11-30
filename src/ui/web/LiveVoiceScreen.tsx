@@ -52,9 +52,10 @@ export function LiveVoiceScreen() {
   const insets = useSystemInsets();
   const isHi = settings.language === 'hi';
 
-  const [speechLocale, setSpeechLocale] = useState<'hi-IN' | 'en-IN'>(
-    isHi ? 'hi-IN' : 'en-IN'
-  );
+  // Live mic defaults to Auto: hi-IN first (Hinglish/Hindi), then en-IN once the
+  // transcript is clearly English only. Rule matching is script-agnostic either way.
+  const [speechLang, setSpeechLang] = useState<'auto' | 'hi-IN' | 'en-IN'>('auto');
+  const speechLocale: 'hi-IN' | 'en-IN' = speechLang === 'en-IN' ? 'en-IN' : 'hi-IN';
   const [micStream, setMicStream] = useState<MediaStream | null>(null);
   const [micActive, setMicActive] = useState(false);
   const [micError, setMicError] = useState('');
@@ -147,6 +148,7 @@ export function LiveVoiceScreen() {
     workerUrl: settings.workerUrl,
     language: settings.language,
     speechLocale,
+    autoLanguage: speechLang === 'auto',
     onAiKeyNotSet: triggerAiKeyNotSetBanner,
     onKaatDoVoiceCommand: () => handleKaatDoRef.current(),
   });
@@ -238,11 +240,11 @@ export function LiveVoiceScreen() {
             ]}
             onPress={() => {
               triggerLightHaptic();
-              setSpeechLocale((prev) => (prev === 'hi-IN' ? 'en-IN' : 'hi-IN'));
+              setSpeechLang((prev) => (prev === 'auto' ? 'hi-IN' : prev === 'hi-IN' ? 'en-IN' : 'auto'));
             }}
           >
             <Text style={[styles.langPillText, { color: colors.ink }, font('semibold', 'en')]}>
-              STT: {speechLocale} (tap to switch)
+              STT: {speechLang === 'auto' ? 'Auto (हिंदी + English)' : speechLang === 'hi-IN' ? 'हिंदी' : 'English'}
             </Text>
           </Pressable>
         </View>

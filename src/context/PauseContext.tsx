@@ -53,8 +53,15 @@ import {
   computeRiskEvaluation,
   evaluateSmsLocally,
   matchRulesInText,
+  matchRulesInTexts,
   shouldTriggerOneSidedDigitAlert,
 } from '../engine/riskEngine';
+import {
+  CALL_RECOGNITION_ALLOWED_LANGUAGES,
+  CALL_RECOGNITION_PRIMARY_LOCALE,
+  dedupeOverlappingTranscript,
+  detectLanguageEvidence,
+} from '../engine/language';
 import {
   extractCleanContactName,
   matchVoiceCommand,
@@ -418,6 +425,8 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   const [lastWarningText, setLastWarningText] = useState('');
   const [riskFrozen, setRiskFrozen] = useState(false);
   const [micBlockedDuringCall, setMicBlockedDuringCall] = useState(false);
+  const micBlockedDuringCallRef = useRef(false);
+  micBlockedDuringCallRef.current = micBlockedDuringCall;
   const [lowConfidenceWarning, setLowConfidenceWarning] = useState(false);
   const [sttFallbackBanner, setSttFallbackBanner] = useState('');
   const [aiKeyNotSetBanner, setAiKeyNotSetBanner] = useState(false);
@@ -946,13 +955,18 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       }
 
       // Keep the native Truecaller-style call card in sync with live risk.
-      if (liveSessionRef.current) {
+      // Ownership: the overlay session (and only it) drives the card while it is active;
+    // a foreground session pushing its own score is what froze the card at its start value.
+    if (liveSessionRef.current && !activeOverlaySession()) {
         updateCallOverlay({
           riskScore: score,
           tier,
           scamTypeLabel: detectedType !== 'none' ? typeLabel : '',
           topReason: reasonsRef.current[0] ?? '',
           route: audioRouteRef.current,
+          cantHear: micBlockedDuringCallRef.current,
+          frozen,
+          level: 0,
         });
       }
 
@@ -1038,7 +1052,10 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
 
   const startAsrSession = useCallback((withForegroundService: boolean) => {
     const s = settingsRef.current;
-    const primaryLocale = s.language === 'hi' ? 'hi-IN' : 'en-IN';
+    // Call detection is mixed-language by default and must never follow the UI language:
+    // en-IN handles Indian English and much Romanized Hinglish, and Android 14+ can
+    // switch between hi-IN and en-IN mid-utterance (EXTRA_ENABLE_LANGUAGE_SWITCH).
+    const primaryLocale: 'hi-IN' | 'en-IN' = CALL_RECOGNITION_PRIMARY_LOCALE;
     keepAsrAliveRef.current = true;
     setActiveSttEngine('on_device');
     dispatchListening({ type: 'start', now: Date.now() });
@@ -1053,9 +1070,16 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       EXTRA_MASK_OFFENSIVE_WORDS: false,
     };
 
+    // EXTRA_ENABLE_LANGUAGE_SWITCH / EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES exist from
+    // API 34 (Android 14, SpeechRecognizer language switching). Below 34 the recognizer
+    // cannot switch, so en-IN alone covers Indian English and Romanized Hinglish, and a
+    // second pass over the same audio happens through Vosk's dual hi + en-in models.
     if (Platform.OS === 'android' && Platform.Version >= 34) {
       androidIntentOptions.EXTRA_ENABLE_LANGUAGE_SWITCH = 'balanced';
-      androidIntentOptions.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES = ['hi-IN', 'en-IN'];
+      androidIntentOptions.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES = [
+        ...CALL_RECOGNITION_ALLOWED_LANGUAGES,
+      ];
+      androidIntentOptions.EXTRA_LANGUAGE_SWITCH_INITIAL_ACTIVE_DURATION_TIME_MILLIS = 15000;
     }
 
     ExpoSpeechRecognitionModule.start({
@@ -1363,7 +1387,8 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
         riskScore: finalRisk,
         scamType: finalType,
         reasons: finalReasons,
-        languageDetected: llmResultRef.current?.language_detected ?? 'hi-IN',
+        // Detected from transcript evidence (Devanagari / Latin mix), never the UI setting.
+        languageDetected: detectLanguageEvidence(entriesRef.current.map((e) => e.text)),
         transcriptSnippetCount: entriesRef.current.length,
         transcriptExpiresAt: expiresAt,
         transcriptDeleted: false,
@@ -1796,18 +1821,22 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
-        if (res.transcript && liveSessionRef.current?.mode === 'real') {
-          const wake = parseWakeWordStart(res.transcript);
+        // Chunks deliberately overlap by ~1 s; drop the repeated tail before scoring.
+        const previousText = entriesRef.current[entriesRef.current.length - 1]?.text ?? '';
+        const freshTranscript = dedupeOverlappingTranscript(previousText, res.transcript ?? '');
+
+        if (freshTranscript && liveSessionRef.current?.mode === 'real') {
+          const wake = parseWakeWordStart(freshTranscript);
           if (wake.startsWithWakeWord && handleUserVoiceUtteranceRef.current) {
-            void handleUserVoiceUtteranceRef.current(res.transcript, 0.92);
+            void handleUserVoiceUtteranceRef.current(freshTranscript, 0.92);
             return;
           }
 
-          const matches = matchRulesInText(res.transcript, ignoredRuleIdsRef.current);
+          const matches = matchRulesInText(freshTranscript, ignoredRuleIdsRef.current);
           const entry: TranscriptEntry = {
             id: `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             timestamp: Date.now(),
-            text: res.transcript,
+            text: freshTranscript,
             confidence: 0.92,
             isFinal: true,
             matchedRuleIds: matches.map((m) => m.id),
@@ -1904,7 +1933,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   ]);
 
   const appendRealCallTranscript = useCallback(
-    async (transcriptText: string, confidence = 0.9) => {
+    async (transcriptText: string, confidence = 0.9, altTranscript?: string) => {
       const clean = transcriptText.trim();
       if (!clean || liveSessionRef.current?.mode !== 'real') return;
 
@@ -1915,11 +1944,18 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
       }
 
       const isOneSided = audioRouteRef.current !== 'speaker';
-      const matches = matchRulesInText(clean, ignoredRuleIdsRef.current, isOneSided);
+      const alt = altTranscript?.trim();
+      // Union both Vosk models' matches; either model catching the phrase counts.
+      const matches = matchRulesInTexts(
+        alt ? [clean, alt] : [clean],
+        ignoredRuleIdsRef.current,
+        isOneSided
+      );
       const entry: TranscriptEntry = {
         id: `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         timestamp: Date.now(),
         text: clean,
+        altText: alt && alt !== clean ? alt : undefined,
         confidence,
         isFinal: true,
         matchedRuleIds: matches.map((m) => m.id),
@@ -1946,6 +1982,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
         });
 
         let transcript = '';
+        let altTranscript = '';
         if (preferred === 'sarvam') {
           const cloudRes = await transcribeAudioChunkWithWorker({
             workerUrl: s.workerUrl,
@@ -1957,7 +1994,8 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
             transcript = cloudRes.transcript;
           } else {
             // Fall back cleanly to offline Vosk Hindi / Indian English models when online Sarvam fails.
-            const offline = await transcribeChunkOffline(wavPath, s.language);
+            // Offline Vosk runs both hi + en-in models on the same chunk.
+            const offline = await transcribeChunkOffline(wavPath, 'en');
             setActiveSttEngine('vosk');
             setSttFallbackBanner(
               s.language === 'hi'
@@ -1965,15 +2003,27 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
                 : 'Sarvam unavailable — using offline Vosk speech recognition.'
             );
             transcript = offline.transcript;
+            altTranscript = offline.altTranscript ?? '';
           }
         } else {
-          const offline = await transcribeChunkOffline(wavPath, s.language);
+          const offline = await transcribeChunkOffline(wavPath, 'en');
           setActiveSttEngine('vosk');
           transcript = offline.transcript;
+          altTranscript = offline.altTranscript ?? '';
         }
 
-        if (transcript) {
-          await appendRealCallTranscript(transcript, 0.9);
+        if (transcript || altTranscript) {
+          // Native chunks carry ~1 s overlap for Sarvam; remove the repeated tail so
+          // the same OTP/urgency phrase is not scored twice.
+          const previousText = entriesRef.current[entriesRef.current.length - 1]?.text ?? '';
+          const freshPrimary = dedupeOverlappingTranscript(previousText, transcript || altTranscript);
+          const freshAlt =
+            transcript && altTranscript
+              ? dedupeOverlappingTranscript(previousText, altTranscript)
+              : altTranscript;
+          if (freshPrimary || freshAlt) {
+            await appendRealCallTranscript(freshPrimary || freshAlt, 0.9, freshAlt);
+          }
         }
       } finally {
         // Delete every cached WAV chunk immediately after transcription (never retain audio).
@@ -1984,6 +2034,11 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
   );
 
   const beginAccessibilityCapture = useCallback(() => {
+    if (activeOverlaySession()) {
+      // The background overlay session already owns call audio; two owners would
+      // silently suppress each other.
+      return false;
+    }
     // Google SpeechRecognizer gets silenced during cellular calls on Android 10+;
     // stop any ordinary ASR / expo-audio loop before starting Accessibility AudioRecord.
     keepAsrAliveRef.current = false;
@@ -3476,7 +3531,7 @@ export function PauseProvider({ children }: { children: React.ReactNode }) {
         riskScore: params.riskScore,
         scamType: params.scamType,
         reasons: params.reasons,
-        languageDetected: s.language === 'hi' ? 'hi-IN' : 'en-IN',
+        languageDetected: detectLanguageEvidence(params.entries.map((e) => e.text)),
         transcriptSnippetCount: params.entries.length,
         transcriptExpiresAt: expiresAt,
         transcriptDeleted: false,

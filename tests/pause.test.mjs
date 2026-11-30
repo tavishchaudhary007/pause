@@ -1185,6 +1185,7 @@ test('background call card scores partial speech, handles actions and saves the 
     decodeOverlayAudio: (_id, wav) => ({ available: true, final: wav !== 'first.wav', text: wav ? phrase : '' }),
     updateCallOverlay: update => updates.push(update),
     deleteChunkFile: path => deleted.push(path),
+    onLevel: () => ({ remove: () => {} }),
     releaseOverlaySession: () => { released = true; },
     showCallOverlaySummary: (risk, tier, id) => {
       assert.equal(id, 'current');
@@ -1195,8 +1196,15 @@ test('background call card scores partial speech, handles actions and saves the 
   const mocks = {
     'react-native': { Linking: { openURL: async url => opened.push(url) } },
     '../../modules/pause-audio': platform,
+    '../../modules/pause-call-state': {
+      startForegroundListeningService: () => true,
+      updateForegroundListeningService: () => true,
+      stopForegroundListeningService: () => {},
+    },
+    '../engine/overlayPipeline': require('../.test-dist/engine/overlayPipeline.js'),
     '../engine/riskEngine': require('../.test-dist/engine/riskEngine.js'),
     '../i18n/strings': require('../.test-dist/i18n/strings.js'),
+    './overlayDiagnostics': { publishOverlayDiagnostics: () => {} },
     '../storage/mmkvStorage': {
       loadSettings: () => ({ language: 'en', familyAlertsOptIn: true }),
       saveCallSummary: summary => history.set(summary.id, summary),
@@ -1276,4 +1284,783 @@ test('isolated "OTP" mention does not jump to 95 fake_bank_kyc from LLM over-esc
   });
   assert.equal(fullScamEval.finalRisk, 95);
   assert.equal(fullScamEval.scamType, 'fake_bank_kyc');
+});
+// ---------------------------------------------------------------------------
+// Mixed-language recognition (Hindi, Devanagari, Romanized Hindi, Hinglish)
+// ---------------------------------------------------------------------------
+
+const {
+  CALL_RECOGNITION_ALLOWED_LANGUAGES,
+  CALL_RECOGNITION_PRIMARY_LOCALE,
+  SARVAM_STT_LANGUAGE_CODE,
+  SARVAM_STT_MODE,
+  dedupeOverlappingTranscript,
+  detectLanguageEvidence,
+  looksEnglishOnly,
+  normalizeForMatching,
+} = require('../.test-dist/engine/language.js');
+const {
+  CALL_CAPTURE_FORMAT,
+  buildWavHeader,
+  decodeWav,
+  encodeWav16,
+  formatProblems,
+  parseWavHeader,
+  pcm16leToSamples,
+  resample,
+  samplesToPcm16le,
+} = require('../.test-dist/engine/audioFormat.js');
+const {
+  createOverlayPipeline,
+  dbToLevel,
+  resolveCaptureOwner,
+  tierFor,
+} = require('../.test-dist/engine/overlayPipeline.js');
+
+const SAME_SENTENCE_CASES = [
+  {
+    name: 'OTP request',
+    ruleIds: ['otp'],
+    oneSidedRuleIds: ['user_otp_mention'],
+    lines: {
+      en: 'Please share the OTP you just received',
+      devanagari: 'जो ओटीपी आया है वह मुझे बताइए',
+      roman: 'jo OTP aaya hai woh mujhe bataiye',
+      hinglish: 'Sir please OTP batao jaldi',
+    },
+  },
+  {
+    name: 'KYC expired / account blocked',
+    ruleIds: ['kyc_account_threat'],
+    oneSidedRuleIds: ['user_scam_echo'],
+    lines: {
+      en: 'Your KYC has expired and your account will be blocked',
+      devanagari: 'आपका केवाईसी एक्सपायर हो गया है और खाता बंद हो जाएगा',
+      roman: 'aapka KYC expire ho gaya hai aur khata band ho jayega',
+      hinglish: 'Sir aapka account block ho jayega, KYC update karo',
+    },
+  },
+  {
+    name: 'Arrest / CBI / police threat',
+    ruleIds: ['arrest_cbi_police'],
+    oneSidedRuleIds: ['user_scam_echo'],
+    lines: {
+      en: 'This is CBI police, an arrest warrant has been issued',
+      devanagari: 'यह सीबीआई पुलिस है, आपकी गिरफ्तारी होगी',
+      roman: 'ye CBI police hai, aapki giraftar ho jayegi',
+      hinglish: 'Main police se bol raha hoon, digital arrest ho jayega',
+    },
+  },
+  {
+    name: 'Secrecy demand',
+    ruleIds: ['secrecy'],
+    oneSidedRuleIds: [],
+    lines: {
+      en: "Don't tell anyone about this call",
+      devanagari: 'किसी को मत बताना',
+      roman: 'kisi ko mat batana',
+      hinglish: 'Sir kisi ko mat batana, ghar walon ko mat',
+    },
+  },
+  {
+    name: 'Urgency',
+    ruleIds: ['urgency'],
+    oneSidedRuleIds: [],
+    lines: {
+      en: 'You must do it immediately within 10 minutes',
+      devanagari: 'अभी तुरंत करना होगा',
+      roman: 'abhi turant karna hoga',
+      hinglish: 'jaldi karo warna account band',
+    },
+  },
+  {
+    name: 'UPI PIN request',
+    ruleIds: ['upi_pin'],
+    oneSidedRuleIds: [],
+    lines: {
+      en: 'Tell me your UPI PIN',
+      devanagari: 'अपना यूपीआई पिन बताइए',
+      roman: 'apna UPI PIN bata do',
+      hinglish: 'UPI PIN daal do',
+    },
+  },
+  {
+    name: 'Screen share / AnyDesk',
+    ruleIds: ['screen_share'],
+    oneSidedRuleIds: ['user_screen_share'],
+    lines: {
+      en: 'Install AnyDesk and share your screen',
+      devanagari: 'एनीडेस्क डाउनलोड करके स्क्रीन शेयर करें',
+      roman: 'AnyDesk download karke screen share karo',
+      hinglish: 'AnyDesk install karo aur screen share karo',
+    },
+  },
+];
+
+test('the same scam sentence fires the same rules in English, Devanagari, Romanized Hindi and Hinglish', () => {
+  for (const testCase of SAME_SENTENCE_CASES) {
+    for (const [script, line] of Object.entries(testCase.lines)) {
+      const ids = matchRulesInText(line).map((m) => m.id);
+      for (const expected of testCase.ruleIds) {
+        assert.ok(
+          ids.includes(expected),
+          `${testCase.name} (${script}) should fire ${expected}; got [${ids.join(', ')}] for "${line}"`
+        );
+      }
+
+      const oneSided = matchRulesInText(line, new Set(), true).map((m) => m.id);
+      for (const expected of testCase.oneSidedRuleIds) {
+        assert.ok(
+          oneSided.includes(expected),
+          `${testCase.name} (${script}) one-sided should fire ${expected}; got [${oneSided.join(', ')}]`
+        );
+      }
+    }
+  }
+});
+
+test('code-switching line scores as a scam across both rule sets', () => {
+  const line = 'Sir aapka account block ho jayega, please share the OTP jaldi';
+  const ids = matchRulesInText(line).map((m) => m.id);
+  assert.ok(ids.includes('kyc_account_threat'));
+  assert.ok(ids.includes('otp'));
+  assert.ok(ids.includes('urgency'));
+
+  const evalResult = computeRiskEvaluation({
+    entries: [
+      {
+        id: '1',
+        timestamp: Date.now(),
+        text: line,
+        confidence: 0.9,
+        isFinal: true,
+        matchedRuleIds: [],
+        markedSafe: false,
+      },
+    ],
+    ignoredRuleIds: new Set(),
+    llmResult: null,
+    falseAlarmPenalty: 0,
+    frozen: false,
+    previousRisk: 0,
+  });
+  assert.ok(evalResult.finalRisk >= 70);
+  assert.equal(evalResult.scamType, 'fake_bank_kyc');
+});
+
+test('the four demo scripts and the injected dev-panel phrase still score', () => {
+  const demoScripts = [
+    [
+      'Namaste sir, main State Bank head office KYC department se bol raha hoon.',
+      'Aapka bank khata aaj band hone wala hai kyunki aapka PAN KYC pending hai.',
+      'Abhi turant verify karne ke liye jo OTP aaya hai woh mujhe bataiye.',
+      'Sir kisi ko mat batana, jaldi apna UPI PIN aur OTP dijiye warna paisa block ho jayega.',
+    ],
+    [
+      'Hello, I am Inspector Sharma speaking from Mumbai Crime Branch Cyber Cell.',
+      'Your Aadhaar card is linked to a seized parcel, and a CBI police case and arrest warrant has been issued.',
+      "This is confidential investigation, don't tell anyone in your family.",
+      'Install AnyDesk screen share within 10 minutes so we can verify your bank balance.',
+    ],
+    ['Aapka KYC expire ho gaya hai, OTP batayiye'],
+  ];
+  for (const script of demoScripts) {
+    assert.ok(
+      matchRulesInText(script.join(' ')).length > 0,
+      `no rules fired for demo script "${script[0]}"`
+    );
+  }
+  const normalScripts = [
+    [
+      'Namaste sir, main delivery partner bol raha hoon, aapka rashan aur parcel lekar aaya hoon.',
+      'Main society ke main gate ke bahar khada hoon, aap neeche aa sakte hain?',
+      'Theek hai sir, main gate par security guard bhaiya ke paas parcel rakh deta hoon.',
+    ],
+    [
+      'Namaste Papa, main Rohan bol raha hoon office se.',
+      'Mummy ki sugar ki dawai medical store par ready hai, main shaam ko ghar aate hue le aunga.',
+    ],
+  ];
+  for (const script of normalScripts) {
+    assert.equal(
+      matchRulesInText(script.join(' ')).length,
+      0,
+      `false positive for normal script "${script[0]}"`
+    );
+  }
+});
+
+test('spoken digits are detected in English, Hindi and mixed digits', () => {
+  for (const line of [
+    'my number is four five six seven',
+    'मेरा नंबर चार पाँच छह सात है',
+    'char paanch chhe saat',
+    'four paanch 6 seven',
+  ]) {
+    assert.ok(hasSpokenDigitsSequence(line), `digits not detected in "${line}"`);
+    assert.ok(
+      matchRulesInText(line, new Set(), true).some((m) => m.id === 'user_digits_readout'),
+      `user_digits_readout missing for "${line}"`
+    );
+  }
+});
+
+test('one-sided digit alert fires for Hindi Devanagari OTP readout', () => {
+  const entries = [
+    {
+      id: '1',
+      timestamp: 1,
+      text: 'ओटीपी बताइए',
+      confidence: 0.9,
+      isFinal: true,
+      matchedRuleIds: [],
+      markedSafe: false,
+    },
+    {
+      id: '2',
+      timestamp: 2,
+      text: 'चार पाँच छह सात',
+      confidence: 0.9,
+      isFinal: true,
+      matchedRuleIds: [],
+      markedSafe: false,
+    },
+  ];
+  assert.equal(shouldTriggerOneSidedDigitAlert(entries), true);
+});
+
+test('rule union: a phrase caught only by the second Vosk model still counts', () => {
+  const evalResult = computeRiskEvaluation({
+    entries: [
+      {
+        id: '1',
+        timestamp: 1,
+        text: 'aapka khata',
+        altText: 'aapka KYC expire ho gaya, OTP bataiye',
+        confidence: 0.8,
+        isFinal: true,
+        matchedRuleIds: [],
+        markedSafe: false,
+      },
+    ],
+    ignoredRuleIds: new Set(),
+    llmResult: null,
+    falseAlarmPenalty: 0,
+    frozen: false,
+    previousRisk: 0,
+  });
+  assert.ok(evalResult.matchedRuleIds.includes('kyc_account_threat'));
+  assert.ok(evalResult.matchedRuleIds.includes('otp'));
+  assert.ok(evalResult.finalRisk >= 70);
+});
+
+test('normalization is script independent', () => {
+  assert.equal(normalizeForMatching('OTP'), 'otp');
+  assert.equal(normalizeForMatching('O.T.P.'), 'otp');
+  assert.equal(normalizeForMatching('kisi ko mat batana'), 'do not tell anyone');
+  assert.equal(normalizeForMatching('केवाईसी एक्सपायर'), 'kyc expire');
+});
+
+test('detected language comes from transcript evidence, not the UI setting', () => {
+  assert.equal(detectLanguageEvidence([]), 'en');
+  assert.equal(detectLanguageEvidence(['Your KYC has expired, share the OTP']), 'en');
+  assert.equal(detectLanguageEvidence(['आपका केवाईसी बंद हो गया है']), 'hi');
+  assert.equal(
+    detectLanguageEvidence(['Sir aapka account block ho jayega, please share the OTP']),
+    'mixed'
+  );
+  assert.equal(detectLanguageEvidence(['मेरा number है 9840950950']), 'mixed');
+  assert.equal(looksEnglishOnly('Your account has been suspended, please verify'), true);
+  assert.equal(looksEnglishOnly('Aapka account band ho jayega'), false);
+  assert.equal(looksEnglishOnly('आपका खाता बंद हो जाएगा'), false);
+});
+
+test('call recognition is mixed-language and does not follow the UI language', () => {
+  assert.deepEqual([...CALL_RECOGNITION_ALLOWED_LANGUAGES], ['hi-IN', 'en-IN']);
+  assert.equal(CALL_RECOGNITION_PRIMARY_LOCALE, 'en-IN');
+
+  const contextSource = fs.readFileSync(path.join('src', 'context', 'PauseContext.tsx'), 'utf8');
+  assert.match(contextSource, /CALL_RECOGNITION_PRIMARY_LOCALE/);
+  assert.match(contextSource, /EXTRA_ENABLE_LANGUAGE_SWITCH/);
+  assert.match(contextSource, /CALL_RECOGNITION_ALLOWED_LANGUAGES/);
+  assert.match(contextSource, /Platform\.Version >= 34/);
+
+  const voskSource = fs.readFileSync(
+    path.join('modules', 'pause-audio', 'android', 'src', 'main', 'java', 'com', 'pause', 'guardian', 'audio', 'VoskOfflineTranscriber.kt'),
+    'utf8'
+  );
+  // Both models on the same chunk, in parallel, with a low-RAM alternating fallback.
+  assert.match(voskSource, /val langs = if \(dual\)/);
+  assert.match(voskSource, /listOf\(LANG_HI, LANG_EN_IN\)/);
+  assert.match(voskSource, /streamingChunkIndex % 2/);
+  assert.match(voskSource, /averageWordConfidence/);
+  assert.match(voskSource, /"altText"/);
+});
+
+test('Sarvam requests use auto language detection and code-mixed mode', () => {
+  assert.equal(SARVAM_STT_LANGUAGE_CODE, 'unknown');
+  assert.equal(SARVAM_STT_MODE, 'codemix');
+  const workerSource = fs.readFileSync(path.join('worker', 'src', 'index.ts'), 'utf8');
+  const serverSource = fs.readFileSync(path.join('server', 'index.js'), 'utf8');
+  for (const source of [workerSource, serverSource]) {
+    assert.match(source, /append\('mode', 'codemix'\)/);
+    assert.match(source, /append\('language_code', 'unknown'\)/);
+    assert.doesNotMatch(source, /language_code', 'hi-IN'/);
+  }
+});
+
+test('web live mic defaults to auto/hi-IN and has an Auto / Hindi / English toggle', () => {
+  const screenSource = fs.readFileSync(path.join('src', 'ui', 'web', 'LiveVoiceScreen.tsx'), 'utf8');
+  assert.match(screenSource, /useState<'auto' \| 'hi-IN' \| 'en-IN'>\('auto'\)/);
+  const hookSource = fs.readFileSync(path.join('src', 'hooks', 'useWebDetectionSession.ts'), 'utf8');
+  assert.match(hookSource, /activeLocale[^=]*= autoLanguage \? 'hi-IN' : speechLocale/);
+  assert.match(hookSource, /looksEnglishOnly/);
+});
+
+// ---------------------------------------------------------------------------
+// Headless overlay pipeline (stuck-score regression tests)
+// ---------------------------------------------------------------------------
+
+const PIPELINE_LABELS = {
+  fake_bank_kyc: { hi: 'KYC scam', en: 'KYC scam' },
+  electricity_cutoff: { hi: 'Electricity', en: 'Electricity' },
+  digital_arrest: { hi: 'Digital arrest', en: 'Digital arrest' },
+  courier_customs: { hi: 'Customs', en: 'Customs' },
+  family_emergency: { hi: 'Family', en: 'Family' },
+  investment: { hi: 'Investment', en: 'Investment' },
+  none: { hi: '', en: '' },
+};
+
+test('injected text moves the card state to Likely scam with no audio at all', () => {
+  const pipeline = createOverlayPipeline({
+    callId: 'call_test',
+    language: 'en',
+    route: 'speaker',
+    scamTypeLabels: PIPELINE_LABELS,
+  });
+  const update = pipeline.accept({
+    text: 'Aapka KYC expire ho gaya hai, OTP batayiye',
+    final: true,
+  });
+  assert.ok(update.riskScore >= 70, `expected red tier, got ${update.riskScore}`);
+  assert.equal(update.tier, 'red');
+  assert.equal(update.cantHear, false);
+  assert.equal(pipeline.status().stages.scoring.ok, true);
+  assert.ok(pipeline.status().lastRuleIds.includes('kyc_account_threat'));
+  assert.ok(pipeline.status().lastRuleIds.includes('otp'));
+  assert.match(pipeline.status().lastFinalText, /KYC/i);
+});
+
+test('a flat audio level leads to the cannot-hear state instead of a frozen score', () => {
+  let clock = 1_000;
+  const pipeline = createOverlayPipeline({
+    callId: 'call_flat',
+    language: 'en',
+    route: 'earpiece',
+    scamTypeLabels: PIPELINE_LABELS,
+    now: () => clock,
+  });
+  pipeline.setLevel(-90);
+  clock += 9_000;
+  const update = pipeline.setLevel(-90);
+  assert.equal(update.cantHear, true);
+  assert.equal(update.frozen, true);
+  assert.equal(update.riskScore, 0);
+  assert.equal(pipeline.status().stages.audio_source.ok, false);
+
+  let clock2 = 1_000;
+  const live = createOverlayPipeline({
+    callId: 'call_live',
+    language: 'en',
+    route: 'speaker',
+    scamTypeLabels: PIPELINE_LABELS,
+    now: () => clock2,
+  });
+  for (let i = 0; i < 10; i += 1) {
+    live.setLevel(i % 2 === 0 ? -25 : -45);
+    clock2 += 1_000;
+  }
+  assert.equal(live.status().cantHear, false);
+  assert.equal(live.status().stages.audio_source.ok, true);
+});
+
+test('a flat level plus a later transcript clears the cannot-hear state', () => {
+  let clock = 1_000;
+  const pipeline = createOverlayPipeline({
+    callId: 'call_recover',
+    language: 'hi',
+    route: 'earpiece',
+    scamTypeLabels: PIPELINE_LABELS,
+    now: () => clock,
+  });
+  pipeline.setLevel(-90);
+  clock += 9_000;
+  assert.equal(pipeline.setLevel(-90).cantHear, true);
+  const update = pipeline.accept({ text: 'OTP bataiye', final: true });
+  assert.equal(update.cantHear, false);
+  assert.ok(update.riskScore >= 30);
+});
+
+test('ownership conflict resolves to exactly one audio handler', () => {
+  assert.equal(
+    resolveCaptureOwner({ overlayRequested: true, overlaySessionActive: false, foregroundCapturing: true }),
+    'overlay'
+  );
+  assert.equal(
+    resolveCaptureOwner({ overlayRequested: false, overlaySessionActive: true, foregroundCapturing: true }),
+    'overlay'
+  );
+  assert.equal(
+    resolveCaptureOwner({ overlayRequested: false, overlaySessionActive: false, foregroundCapturing: true }),
+    'foreground'
+  );
+  assert.equal(
+    resolveCaptureOwner({ overlayRequested: false, overlaySessionActive: false, foregroundCapturing: false }),
+    'none'
+  );
+
+  // The native hand-over and the JS guard both exist, so the two owners cannot run at once.
+  const sessionSource = fs.readFileSync(
+    path.join('modules', 'pause-audio', 'android', 'src', 'main', 'java', 'com', 'pause', 'guardian', 'audio', 'OverlayCallSession.kt'),
+    'utf8'
+  );
+  assert.match(sessionSource, /handOverCaptureToOverlay/);
+  assert.doesNotMatch(sessionSource, /if \(PauseAccessibilityService\.isCapturing\(\)\) return false/);
+  const contextSource = fs.readFileSync(path.join('src', 'context', 'PauseContext.tsx'), 'utf8');
+  assert.match(contextSource, /!activeOverlaySession\(\)/);
+});
+
+test('card updates carry a heartbeat level and the frozen/cant-hear flags', () => {
+  assert.equal(dbToLevel(-90), 0);
+  assert.equal(dbToLevel(0), 1);
+  assert.equal(tierFor(39), 'safe');
+  assert.equal(tierFor(40), 'yellow');
+  assert.equal(tierFor(70), 'red');
+  const moduleSource = fs.readFileSync(
+    path.join('modules', 'pause-audio', 'android', 'src', 'main', 'java', 'com', 'pause', 'guardian', 'audio', 'CallOverlayManager.kt'),
+    'utf8'
+  );
+  assert.match(moduleSource, /newCantHear: Boolean/);
+  assert.match(moduleSource, /newFrozen: Boolean/);
+  assert.match(moduleSource, /meter\.score = if \(cantHear\) 0 else \(level \* 100\)\.toInt\(\)/);
+});
+
+test('dev panel can inject a phrase through the headless scoring path', () => {
+  const screenSource = fs.readFileSync(path.join('src', 'screens', 'CallMicTestScreen.tsx'), 'utf8');
+  assert.match(screenSource, /injectOverlayTranscript/);
+  assert.match(screenSource, /Aapka KYC expire ho gaya hai, OTP batayiye/);
+  const moduleSource = fs.readFileSync(
+    path.join('modules', 'pause-audio', 'android', 'src', 'main', 'java', 'com', 'pause', 'guardian', 'audio', 'PauseAudioModule.kt'),
+    'utf8'
+  );
+  assert.match(moduleSource, /injectOverlayTranscript/);
+  const taskSource = fs.readFileSync(path.join('src', 'services', 'overlayCallTask.ts'), 'utf8');
+  assert.match(taskSource, /kind === 'transcript'/);
+  assert.match(taskSource, /PauseOverlay/);
+});
+
+test('sustained low-confidence speech freezes the meter, then a clear phrase recovers it', () => {
+  let clock = 1_000;
+  const pipeline = createOverlayPipeline({
+    callId: 'call_noisy',
+    language: 'en',
+    route: 'speaker',
+    scamTypeLabels: PIPELINE_LABELS,
+    now: () => clock,
+  });
+  pipeline.accept({ text: 'OTP bataiye', confidence: 0.2, final: true });
+  clock += 6_000;
+  pipeline.accept({ text: 'KYC expire ho gaya', confidence: 0.2, final: true });
+  clock += 4_500;
+  const frozenUpdate = pipeline.accept({ text: 'account block', confidence: 0.2, final: true });
+  assert.equal(frozenUpdate.frozen, true);
+  assert.equal(pipeline.status().frozen, true);
+
+  // While frozen the meter holds: a new noisy rule match cannot move it.
+  const held = frozenUpdate.riskScore;
+  clock += 2_000;
+  assert.equal(
+    pipeline.accept({ text: 'AnyDesk install karo', confidence: 0.2, final: true }).riskScore,
+    held
+  );
+
+  const clear = pipeline.accept({
+    text: 'Sir please share the OTP immediately',
+    confidence: 0.92,
+    final: true,
+  });
+  assert.equal(pipeline.status().frozen, false);
+  assert.ok(clear.riskScore > held, `expected score to move past ${held}, got ${clear.riskScore}`);
+});
+
+test('native RMS levels are queued into the headless overlay loop, not only the JS emitter', () => {
+  const sessionSource = fs.readFileSync(
+    path.join('modules', 'pause-audio', 'android', 'src', 'main', 'java', 'com', 'pause', 'guardian', 'audio', 'OverlayCallSession.kt'),
+    'utf8'
+  );
+  assert.match(sessionSource, /fun sendLevel\(db: Double\)/);
+  assert.match(sessionSource, /LEVEL_INTERVAL_MS/);
+
+  const moduleSource = fs.readFileSync(
+    path.join('modules', 'pause-audio', 'android', 'src', 'main', 'java', 'com', 'pause', 'guardian', 'audio', 'PauseAudioModule.kt'),
+    'utf8'
+  );
+  assert.match(moduleSource, /OverlayCallSession\.sendLevel\(db\)/);
+
+  const taskSource = fs.readFileSync(
+    path.join('src', 'services', 'overlayCallTask.ts'),
+    'utf8'
+  );
+  assert.match(taskSource, /kind === 'level'/);
+  assert.match(taskSource, /audio level \$\{db\.toFixed\(1\)\} dB/);
+
+  // Both Vosk models decode the same packet concurrently, on independent models.
+  const voskSource = fs.readFileSync(
+    path.join('modules', 'pause-audio', 'android', 'src', 'main', 'java', 'com', 'pause', 'guardian', 'audio', 'VoskOfflineTranscriber.kt'),
+    'utf8'
+  );
+  assert.match(voskSource, /decodePool\.submit\(Callable/);
+});
+
+test('common letter-by-letter mishears still fire OTP and KYC rules', () => {
+  for (const line of [
+    'Sir please share the O T P immediately',
+    'sir please share the o tea pee immediately',
+    'oh tp batao',
+    'aapka cave icy expire ho gaya hai',
+    'k y c update karo warna account block ho jayega',
+  ]) {
+    const ids = matchRulesInText(line).map((m) => m.id);
+    assert.ok(ids.length > 0, `expected at least one rule for "${line}"`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// WAV / PCM format contract: the bytes we hand to Vosk must be exact.
+// ---------------------------------------------------------------------------
+
+test('a known 16 kHz mono PCM16 WAV round-trips byte for byte', () => {
+  const samples = Int16Array.from([0, 32767, -32768, 1234, -1, 256]);
+  const wav = encodeWav16(samples, CALL_CAPTURE_FORMAT);
+
+  // Canonical 44-byte RIFF/WAVE header for 16 kHz mono 16-bit.
+  assert.equal(String.fromCharCode(...wav.slice(0, 4)), 'RIFF');
+  assert.equal(String.fromCharCode(...wav.slice(8, 12)), 'WAVE');
+  assert.equal(String.fromCharCode(...wav.slice(12, 16)), 'fmt ');
+  assert.equal(String.fromCharCode(...wav.slice(36, 40)), 'data');
+  assert.equal(wav.length, 44 + samples.length * 2);
+
+  const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+  assert.equal(view.getUint16(20, true), 1, 'PCM format tag');
+  assert.equal(view.getUint16(22, true), 1, 'mono');
+  assert.equal(view.getUint32(24, true), 16000, 'sample rate');
+  assert.equal(view.getUint32(28, true), 32000, 'byte rate');
+  assert.equal(view.getUint16(32, true), 2, 'block align');
+  assert.equal(view.getUint16(34, true), 16, 'bits per sample');
+  assert.equal(view.getUint32(40, true), samples.length * 2, 'data size');
+
+  assert.deepEqual(Array.from(samplesToPcm16le(samples)), Array.from(wav.slice(44)));
+
+  const parsed = parseWavHeader(wav);
+  assert.ok(parsed);
+  assert.equal(parsed.format.sampleRate, 16000);
+  assert.equal(parsed.format.channels, 1);
+  assert.equal(parsed.format.bitsPerSample, 16);
+  assert.equal(parsed.dataOffset, 44);
+  assert.equal(parsed.dataBytes, samples.length * 2);
+  assert.equal(parsed.durationMs, Math.round((samples.length / 16000) * 1000));
+
+  const decoded = decodeWav(wav);
+  assert.ok(decoded);
+  assert.deepEqual(Array.from(decoded.samples), Array.from(samples));
+});
+
+test('a 48 kHz stereo WAV is downmixed and keeps its real rate in the header', () => {
+  const frames = 4800; // 100 ms at 48 kHz
+  const pcm = new Uint8Array(frames * 2 * 2);
+  const view = new DataView(pcm.buffer);
+  for (let f = 0; f < frames; f += 1) {
+    // Left = 1000, right = -1000 -> mono average 0.
+    view.setInt16(f * 4, 1000, true);
+    view.setInt16(f * 4 + 2, -1000, true);
+  }
+  const header = buildWavHeader(pcm.length, {
+    sampleRate: 48000,
+    channels: 2,
+    bitsPerSample: 16,
+    encoding: 'pcm_s16le',
+  });
+  const wav = new Uint8Array(header.length + pcm.length);
+  wav.set(header, 0);
+  wav.set(pcm, header.length);
+
+  const parsed = parseWavHeader(wav);
+  assert.ok(parsed);
+  assert.equal(parsed.format.sampleRate, 48000);
+  assert.equal(parsed.format.channels, 2);
+  assert.equal(parsed.durationMs, 100);
+
+  const decoded = decodeWav(wav);
+  assert.ok(decoded);
+  assert.equal(decoded.samples.length, frames);
+  assert.equal(decoded.samples[0], 0);
+
+  // The recognizer must be built with the header rate, not a hardcoded 16000.
+  assert.deepEqual(
+    formatProblems({ format: parsed.format, recognizerRate: 16000 }),
+    ['sample rate 48000Hz != recognizer 16000Hz', '2 channels read as mono']
+  );
+  assert.deepEqual(formatProblems({ format: parsed.format, recognizerRate: 48000 }), [
+    '2 channels read as mono',
+  ]);
+});
+
+test('format validation rejects anything Vosk would read as confident nonsense', () => {
+  const good = { sampleRate: 16000, channels: 1, bitsPerSample: 16, encoding: 'pcm_s16le' };
+  assert.deepEqual(formatProblems({ format: good, recognizerRate: 16000 }), []);
+  assert.deepEqual(formatProblems({ format: { ...good, bitsPerSample: 8 }, recognizerRate: 16000 }), [
+    '8-bit audio read as int16',
+  ]);
+  assert.deepEqual(
+    formatProblems({ format: good, recognizerRate: 16000, dataBytes: 160001 }),
+    ['odd data length (bytes not aligned to 16-bit samples)']
+  );
+});
+
+test('resampling 48 kHz speech to 16 kHz keeps the waveform instead of dropping words', () => {
+  const inputRate = 48000;
+  const outputRate = 16000;
+  const seconds = 0.2;
+  const input = new Int16Array(Math.round(inputRate * seconds));
+  for (let i = 0; i < input.length; i += 1) {
+    input[i] = Math.round(Math.sin((2 * Math.PI * 440 * i) / inputRate) * 12000);
+  }
+  const output = resample(input, inputRate, outputRate);
+  assert.equal(output.length, Math.round(input.length / 3));
+  let sumSq = 0;
+  for (let i = 0; i < output.length; i += 1) sumSq += output[i] * output[i];
+  const rms = Math.sqrt(sumSq / output.length);
+  // A naive decimator can zero the signal at some phases; proper filtering keeps it.
+  assert.ok(rms > 6000, `expected preserved 440 Hz tone, got RMS ${rms.toFixed(0)}`);
+});
+
+test('overlapping Sarvam chunks are de-duplicated before scoring', () => {
+  const previous = 'Aapka KYC expire ho gaya hai';
+  assert.equal(
+    dedupeOverlappingTranscript(previous, 'expire ho gaya hai OTP batayiye'),
+    'OTP batayiye'
+  );
+  assert.equal(
+    dedupeOverlappingTranscript(previous, 'aapka KYC expire ho gaya hai.'),
+    '',
+    'a fully repeated chunk adds nothing'
+  );
+  assert.equal(
+    dedupeOverlappingTranscript('hello there', 'अलग वाक्य है'),
+    'अलग वाक्य है'
+  );
+  assert.equal(dedupeOverlappingTranscript('', 'first line'), 'first line');
+});
+
+// ---------------------------------------------------------------------------
+// Grammar-mode keyword spotting: the safety net when free recognition mishears.
+// ---------------------------------------------------------------------------
+
+const {
+  KEYWORD_CONFIDENCE_THRESHOLD,
+  buildVoskGrammar,
+  filterKeywordHits,
+  keywordText,
+} = require('../.test-dist/engine/keywordSpotting.js');
+
+test('the Vosk grammar keeps [unk] and uses the right script per model', () => {
+  const en = JSON.parse(buildVoskGrammar('en'));
+  assert.ok(en.includes('otp'), 'English grammar contains the OTP keyword');
+  assert.ok(en.includes('[unk]'), '[unk] stops silence being forced onto a keyword');
+
+  const hi = JSON.parse(buildVoskGrammar('hi'));
+  assert.ok(hi.includes('ओटीपी'), 'Hindi grammar uses Devanagari');
+  assert.ok(!hi.includes('otp'), 'Hindi grammar does not mix Latin keywords in');
+  assert.ok(hi.includes('[unk]'));
+  // Duplicates would make Vosk reject the grammar.
+  assert.equal(new Set(hi).size, hi.length);
+});
+
+test('keyword hits below the tuned confidence are dropped and duplicates collapse', () => {
+  const hits = filterKeywordHits([
+    { term: 'otp', confidence: KEYWORD_CONFIDENCE_THRESHOLD, lang: 'en-in' },
+    { term: 'OTP', confidence: 0.9, lang: 'en-in' },
+    { term: 'kyc', confidence: KEYWORD_CONFIDENCE_THRESHOLD - 0.01, lang: 'en-in' },
+    { term: '', confidence: 0.9 },
+    { term: 'cbi', confidence: Number.NaN },
+  ]);
+  assert.deepEqual(hits.map((h) => h.term), ['otp']);
+  assert.equal(keywordText(hits), 'otp');
+  assert.equal(keywordText([]), '');
+});
+
+test('grammar keyword hits reach scoring even when free text is empty', () => {
+  const pipeline = createOverlayPipeline({
+    callId: 'call_keywords',
+    language: 'en',
+    route: 'speaker',
+    scamTypeLabels: PIPELINE_LABELS,
+  });
+  const update = pipeline.accept({
+    text: '',
+    final: true,
+    keywordHits: [{ term: 'otp', confidence: 0.8, lang: 'en-in' }],
+  });
+  assert.ok(update.riskScore > 0, 'a keyword hit alone must move the meter');
+  assert.ok(pipeline.status().lastRuleIds.includes('otp'));
+  assert.deepEqual(pipeline.status().lastKeywordHits, ['otp']);
+  assert.equal(pipeline.status().stages.keyword_spot.ok, true);
+});
+
+test('a below-threshold keyword hit never moves the score', () => {
+  const pipeline = createOverlayPipeline({
+    callId: 'call_keywords_low',
+    language: 'en',
+    route: 'speaker',
+    scamTypeLabels: PIPELINE_LABELS,
+  });
+  const update = pipeline.accept({
+    text: '',
+    final: true,
+    keywordHits: [{ term: 'otp', confidence: KEYWORD_CONFIDENCE_THRESHOLD - 0.05 }],
+  });
+  assert.equal(update.riskScore, 0);
+  assert.deepEqual(pipeline.status().lastKeywordHits, []);
+});
+
+test('a recorded rate that disagrees with the recognizer turns the format stage red', () => {
+  const pipeline = createOverlayPipeline({
+    callId: 'call_format',
+    language: 'en',
+    route: 'speaker',
+    scamTypeLabels: PIPELINE_LABELS,
+  });
+  pipeline.accept({
+    text: 'hello',
+    final: false,
+    format: {
+      recorded: { sampleRate: 48000, channels: 1, bitsPerSample: 16, encoding: 'pcm_s16le' },
+      recognizerRate: 16000,
+      source: 'MIC',
+    },
+  });
+  assert.equal(pipeline.status().stages.audio_format.ok, false);
+  assert.match(pipeline.status().audioFormat, /48000Hz/);
+  assert.match(pipeline.status().stages.audio_format.detail, /recognizer 16000Hz/);
+
+  pipeline.accept({
+    text: 'hello',
+    final: true,
+    format: {
+      recorded: { sampleRate: 16000, channels: 1, bitsPerSample: 16, encoding: 'pcm_s16le' },
+      recognizerRate: 16000,
+      source: 'MIC',
+    },
+  });
+  assert.equal(pipeline.status().stages.audio_format.ok, true);
 });

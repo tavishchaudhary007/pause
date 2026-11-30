@@ -65,6 +65,8 @@ export type TranscriptEntry = {
   id: string;
   timestamp: number;
   text: string;
+  /** Second recognizer's transcript for the same audio (dual Hindi + Indian English Vosk). */
+  altText?: string;
   confidence: number;
   isFinal: boolean;
   matchedRuleIds: string[];

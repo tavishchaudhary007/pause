@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import { computeRiskEvaluation, matchRulesInText } from '../engine/riskEngine';
+import { looksEnglishOnly } from '../engine/language';
 import {
   LISTENING_LEVEL_TICK_MS,
   createListeningSnapshot,
@@ -55,6 +56,8 @@ type Params = {
   workerUrl: string;
   language: AppLanguage;
   speechLocale: 'hi-IN' | 'en-IN';
+  /** Auto mode starts on hi-IN and restarts on en-IN once the speech looks English-only. */
+  autoLanguage?: boolean;
   onAiKeyNotSet: () => void;
   onKaatDoVoiceCommand: () => void;
 };
@@ -67,6 +70,7 @@ export function useWebDetectionSession(params: Params) {
     workerUrl,
     language,
     speechLocale,
+    autoLanguage = false,
     onAiKeyNotSet,
     onKaatDoVoiceCommand,
   } = params;
@@ -297,6 +301,9 @@ export function useWebDetectionSession(params: Params) {
     let restartTimer: ReturnType<typeof setTimeout> | null = null;
     let activeRecorder: MediaRecorder | null = null;
     let chunkTimer: ReturnType<typeof setTimeout> | null = null;
+    // Web Speech has no language auto-detect: start on hi-IN, then restart on en-IN
+    // when the transcript is clearly English only.
+    let activeLocale: 'hi-IN' | 'en-IN' = autoLanguage ? 'hi-IN' : speechLocale;
 
     const startWebSpeech = () => {
       const Ctor = getSpeechCtor();
@@ -313,7 +320,7 @@ export function useWebDetectionSession(params: Params) {
         if (cancelled || !activeRef.current) return;
         try {
           const rec = new Ctor();
-          rec.lang = speechLocale;
+          rec.lang = activeLocale;
           rec.continuous = true;
           rec.interimResults = true;
           rec.maxAlternatives = 1;
@@ -328,6 +335,19 @@ export function useWebDetectionSession(params: Params) {
             const res = ev.results[idx] ?? ev.results[ev.results.length - 1];
             const alt = res?.[0];
             if (!alt?.transcript) return;
+            if (
+              autoLanguage &&
+              activeLocale === 'hi-IN' &&
+              Boolean(res.isFinal) &&
+              looksEnglishOnly(alt.transcript)
+            ) {
+              activeLocale = 'en-IN';
+              setSttStatusNote('English detected — switched recognition to en-IN.');
+              try {
+                recognition?.stop();
+              } catch {}
+              return;
+            }
             processPhrase(
               alt.transcript,
               Boolean(res.isFinal),
@@ -486,7 +506,7 @@ export function useWebDetectionSession(params: Params) {
         recognition?.abort();
       } catch {}
     };
-  }, [active, dispatchListening, processPhrase, speechLocale, stream, sttConfigured]);
+  }, [active, autoLanguage, dispatchListening, processPhrase, speechLocale, stream, sttConfigured]);
 
   const submitTypedPhrase = useCallback(
     (text: string) => {

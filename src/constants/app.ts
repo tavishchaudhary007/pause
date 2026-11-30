@@ -4,6 +4,7 @@
  */
 const envWorkerUrl =
   typeof process !== 'undefined' ? process.env.EXPO_PUBLIC_WORKER_URL : undefined;
+const isWebBrowser = typeof window !== 'undefined' && typeof document !== 'undefined';
 
 export const APP_CONFIG = {
   APP_NAME: 'Pause',
@@ -12,7 +13,11 @@ export const APP_CONFIG = {
   APP_SCHEME: 'pause',
   CYBERCRIME_HELPLINE_NUMBER: '1930',
   CYBERCRIME_PORTAL_URL: 'https://cybercrime.gov.in',
-  DEFAULT_WORKER_URL: (envWorkerUrl ?? 'https://pause-guardian-worker.tavishchoudhary344.workers.dev').trim(),
+  // Web (Docker) build: no Worker URL means same-origin /api/* on the Express server.
+  DEFAULT_WORKER_URL: (
+    envWorkerUrl ??
+    (isWebBrowser ? '' : 'https://pause-guardian-worker.tavishchoudhary344.workers.dev')
+  ).trim(),
   TRANSCRIPT_RETENTION_MS: 24 * 60 * 60 * 1000,
 } as const;
 

@@ -1,4 +1,6 @@
+import Fuse from 'fuse.js';
 import type { LlmAnalysisResult, RuleMatch, ScamType, TranscriptEntry } from '../types/pause';
+import { normalizeForMatching } from './language';
 
 type RuleDefinition = {
   id: string;
@@ -32,7 +34,8 @@ export function findSpokenDigitsSequence(text: string): string | null {
     .filter(Boolean);
   let currentRun: string[] = [];
   for (const tok of tokens) {
-    if (DIGIT_WORD_SET.has(tok)) {
+    // A single spoken digit may arrive as a numeral ("four paanch 6 seven").
+    if (DIGIT_WORD_SET.has(tok) || /^[0-9]$/u.test(tok)) {
       currentRun.push(tok);
       if (currentRun.length >= 4 && currentRun.length <= 8) {
         return currentRun.join(' ');
@@ -50,7 +53,7 @@ export function hasSpokenDigitsSequence(text: string): boolean {
 }
 
 const ONE_SIDED_OTP_OR_PIN_RE =
-  /(\botp\b|\bupi\s*pin\b|\batm\s*pin\b|\bmpin\b|\bcvv\b|\bpin\b|code\s*aaya\s*hai|message\s*mein\s*number|ओटीपी|यूपीआई\s*पिन|एटीएम\s*पिन|पिन\b|सीवीवी|कोड\s*आया\s*है|मैसेज\s*में\s*नंबर)/iu;
+  /(\botp\b|\bupi\s*pin\b|\batm\s*pin\b|\bmpin\b|\bcvv\b|\bpin\b|code\s*aaya\s*hai|message\s*mein\s*number|ओटीपी|यूपीआई\s*पिन|एटीएम\s*पिन|पिन|सीवीवी|कोड\s*आया\s*है|मैसेज\s*में\s*नंबर)/iu;
 
 /**
  * Triggers immediately in one-sided mode when the user reads out 4–8 digits
@@ -60,7 +63,8 @@ export function shouldTriggerOneSidedDigitAlert(entries: TranscriptEntry[]): boo
   let sawOtpOrPin = false;
   for (const entry of entries) {
     if (entry.markedSafe) continue;
-    const text = entry.text;
+    // Match the normalized form so Devanagari / Romanized Hindi / English all count.
+    const text = normalizeForMatching(entry.text);
     const otpPinMatch = text.match(ONE_SIDED_OTP_OR_PIN_RE);
     const digitRun = findSpokenDigitsSequence(text);
 
@@ -137,6 +141,8 @@ export const SCAM_RULES: RuleDefinition[] = [
       /सीबीआई/u,
       /पुलिस\s*केस/u,
       /साइबर\s*सेल/u,
+      /\bpolice\b/i,
+      /\bgiraftaar\b/i,
     ],
   },
   {
@@ -152,6 +158,7 @@ export const SCAM_RULES: RuleDefinition[] = [
       /तुरंत/u,
       /अभी\s*के\s*अभी/u,
       /10\s*मिनट/u,
+      /\burgent\b/i,
     ],
   },
   {
@@ -166,6 +173,7 @@ export const SCAM_RULES: RuleDefinition[] = [
       /kisi\s*ko\s*bataana\s*mat/i,
       /ghar\s*walon?\s*ko\s*mat/i,
       /किसी\s*को\s*मत\s*बताना/u,
+      /\bdo\s+not\s+tell\s+anyone\b/i,
     ],
   },
   {
@@ -176,8 +184,9 @@ export const SCAM_RULES: RuleDefinition[] = [
     impliedScamType: 'fake_bank_kyc',
     patterns: [
       /\bkyc\b.*\b(expir|suspend|block|pend|band|deactivat|clos)/i,
-      /केवाईसी.*\b(बंद|एक्सपायर|समाप्त|रुका)/u,
+      /केवाईसी.*(?:बंद|एक्सपायर|समाप्त|रुका)/u,
       /\b(account|khata|card|sim)\b.*\b(suspend|block|deactivat|band|clos)/i,
+      /\bkyc\b.*\b(expire|suspend|block|pend)/i,
     ],
   },
 ];
@@ -222,7 +231,7 @@ export const SCAM_RULES_ONE_SIDED: RuleDefinition[] = [
       /\bpin\b/i,
       /यूपीआई\s*पिन/u,
       /एटीएम\s*पिन/u,
-      /पिन\b/u,
+      /पिन/u,
       /सीवीवी/u,
     ],
   },
@@ -279,6 +288,7 @@ export const SCAM_RULES_ONE_SIDED: RuleDefinition[] = [
       /पुलिस/u,
       /\bcbi\b/i,
       /सीबीआई/u,
+      /\bblock\b/i,
     ],
   },
   {
@@ -297,17 +307,97 @@ export const SCAM_RULES_ONE_SIDED: RuleDefinition[] = [
   },
 ];
 
+/**
+ * Phonetic safety net for common mishears on a noisy cellular downlink ("any disk",
+ * "k y c", "team viewer"). Matching stays strict: a token must be a near-exact
+ * phonetic neighbour of a distinctive scam word, and rule point values are unchanged.
+ */
+const PHONETIC_TERMS: Array<{ ruleId: string; term: string }> = [
+  { ruleId: 'kyc_account_threat', term: 'kyc' },
+  { ruleId: 'upi_pin', term: 'upipin' },
+  { ruleId: 'upi_pin', term: 'atmpin' },
+  { ruleId: 'upi_pin', term: 'mpin' },
+  { ruleId: 'screen_share', term: 'anydesk' },
+  { ruleId: 'screen_share', term: 'teamviewer' },
+  { ruleId: 'screen_share', term: 'rustdesk' },
+  { ruleId: 'screen_share', term: 'quicksupport' },
+  { ruleId: 'arrest_cbi_police', term: 'digitalarrest' },
+  { ruleId: 'arrest_cbi_police', term: 'cybercell' },
+  { ruleId: 'arrest_cbi_police', term: 'crimebranch' },
+  { ruleId: 'arrest_cbi_police', term: 'giraftaar' },
+];
+
+const PHONETIC_MAX_SCORE = 0.22;
+
+const phoneticFuse = new Fuse(PHONETIC_TERMS, {
+  keys: ['term'],
+  includeScore: true,
+  threshold: 0.22,
+  ignoreLocation: true,
+  minMatchCharLength: 4,
+  shouldSort: true,
+});
+
+function phoneticCandidates(text: string): string[] {
+  const tokens = text.split(/\s+/).filter((t) => t.length >= 4);
+  const bigrams: string[] = [];
+  const words = text.split(/\s+/).filter(Boolean);
+  for (let i = 0; i + 1 < words.length; i += 1) {
+    const joined = `${words[i]}${words[i + 1]}`;
+    if (joined.length >= 5) bigrams.push(joined);
+  }
+  return [...tokens, ...bigrams];
+}
+
+/** Rules whose distinctive keyword was misheard into a near neighbour. */
+export function matchPhoneticRuleIds(text: string): Array<{ ruleId: string; term: string }> {
+  const normalized = normalizeForMatching(text);
+  if (!normalized) return [];
+  const hits = new Map<string, string>();
+  for (const candidate of phoneticCandidates(normalized)) {
+    const best = phoneticFuse.search(candidate)[0];
+    if (!best || typeof best.score !== 'number') continue;
+    if (best.score > PHONETIC_MAX_SCORE) continue;
+    // Short tokens only map onto short terms, so "any" cannot become "anydesk".
+    if (candidate.length < 5 && best.item.term.length > candidate.length + 1) continue;
+    if (!hits.has(best.item.ruleId)) hits.set(best.item.ruleId, candidate);
+  }
+  return Array.from(hits, ([ruleId, term]) => ({ ruleId, term }));
+}
+
+/**
+ * Every text we match is tested both as spoken and after script normalization, so an
+ * English, Devanagari, Romanized Hindi or Hinglish sentence hits the same rule.
+ */
+function matchTextCandidates(text: string): string[] {
+  const normalized = normalizeForMatching(text);
+  return normalized && normalized !== text.toLowerCase() ? [text, normalized] : [text];
+}
+
 export function matchRulesInText(
   text: string,
   ignoredRuleIds: Set<string> = new Set(),
   oneSided = false
 ): RuleMatch[] {
+  return matchRulesInTexts([text], ignoredRuleIds, oneSided);
+}
+
+/**
+ * Unions rule matches across several recognition texts. The dual Vosk models return
+ * two transcripts of the same audio; a scam phrase caught by either model counts.
+ */
+export function matchRulesInTexts(
+  texts: string[],
+  ignoredRuleIds: Set<string> = new Set(),
+  oneSided = false
+): RuleMatch[] {
   const rules = oneSided ? SCAM_RULES_ONE_SIDED : SCAM_RULES;
+  const candidates = texts.flatMap((t) => (t ? matchTextCandidates(t) : []));
   const matches: RuleMatch[] = [];
   for (const rule of rules) {
     if (ignoredRuleIds.has(rule.id)) continue;
     if (rule.customMatcher) {
-      const hit = rule.customMatcher(text);
+      const hit = candidates.map((c) => rule.customMatcher?.(c)).find((h) => Boolean(h));
       if (hit) {
         matches.push({
           id: rule.id,
@@ -318,24 +408,45 @@ export function matchRulesInText(
         continue;
       }
     }
-    for (const pattern of rule.patterns) {
-      const m = text.match(pattern);
-      if (m) {
-        matches.push({
-          id: rule.id,
-          label: rule.label,
-          points: rule.points,
-          matchedTerm: m[0],
-        });
-        break;
+    let matched: RegExpMatchArray | null = null;
+    for (const candidate of candidates) {
+      for (const pattern of rule.patterns) {
+        matched = candidate.match(pattern);
+        if (matched) break;
       }
+      if (matched) break;
+    }
+    if (matched) {
+      matches.push({
+        id: rule.id,
+        label: rule.label,
+        points: rule.points,
+        matchedTerm: matched[0],
+      });
     }
   }
+
+  // Fuzzy phonetic pass: only for rules nothing matched yet, using the same points.
+  const matchedIds = new Set(matches.map((m) => m.id));
+  const phoneticHits = new Map<string, string>();
+  for (const candidate of candidates) {
+    for (const hit of matchPhoneticRuleIds(candidate)) {
+      if (!phoneticHits.has(hit.ruleId)) phoneticHits.set(hit.ruleId, hit.term);
+    }
+  }
+  for (const [ruleId, term] of phoneticHits) {
+    if (matchedIds.has(ruleId) || ignoredRuleIds.has(ruleId)) continue;
+    const rule = rules.find((r) => r.id === ruleId);
+    if (!rule) continue;
+    matches.push({ id: rule.id, label: rule.label, points: rule.points, matchedTerm: term });
+    matchedIds.add(ruleId);
+  }
+
   return matches;
 }
 
 export function inferScamTypeFromText(text: string, matchedRuleIds: string[]): ScamType {
-  const lower = text.toLowerCase();
+  const lower = `${text} ${normalizeForMatching(text)}`.toLowerCase();
   if (matchedRuleIds.length === 0) return 'none';
 
   if (
@@ -380,7 +491,12 @@ export function computeRiskEvaluation(params: {
   const uniqueRules = new Map<string, RuleMatch>();
 
   for (const entry of activeEntries) {
-    const matches = matchRulesInText(entry.text, params.ignoredRuleIds, oneSided);
+    // entry.altText carries the second model's transcript; union both models' rules.
+    const matches = matchRulesInTexts(
+      entry.altText ? [entry.text, entry.altText] : [entry.text],
+      params.ignoredRuleIds,
+      oneSided
+    );
     for (const m of matches) {
       if (!uniqueRules.has(m.id)) {
         uniqueRules.set(m.id, m);
@@ -397,7 +513,7 @@ export function computeRiskEvaluation(params: {
   const matchedRuleIds = Array.from(uniqueRules.keys());
   const ruleReasons = Array.from(uniqueRules.values()).map((m) => m.label);
 
-  const combinedText = activeEntries.map((e) => e.text).join(' ');
+  const combinedText = activeEntries.map((e) => (e.altText ? `${e.text} ${e.altText}` : e.text)).join(' ');
   const wordCount = combinedText.trim().split(/\s+/).filter(Boolean).length;
   const isIsolatedLowContext =
     !oneSided &&
@@ -416,7 +532,9 @@ export function computeRiskEvaluation(params: {
   const digitsOrPinSpoken =
     uniqueRules.has('user_digits_readout') ||
     uniqueRules.has('user_pin') ||
-    activeEntries.some((e) => hasSpokenDigitsSequence(e.text));
+    activeEntries.some(
+      (e) => hasSpokenDigitsSequence(e.text) || (e.altText ? hasSpokenDigitsSequence(e.altText) : false)
+    );
 
   // In one-sided (earpiece/headset) mode, cap score at 85 unless digits or a PIN were spoken.
   if (oneSided && !digitsOrPinSpoken) {
@@ -454,9 +572,10 @@ export function evaluateSmsLocally(smsText: string): {
 } {
   const matches = matchRulesInText(smsText);
   const suspiciousUrl = /(bit\.ly|tinyurl|apk|kyc-?update|verify-?account|http:\/\/)/i.test(smsText);
+  const normalizedSms = normalizeForMatching(smsText);
   const kycOrAccountThreat =
     /(\bkyc\b.*\b(suspend|block|expir|deactivat|update|pend|clos)|\b(account|card|sim|power|electricity)\b.*\b(suspend|block|deactivat|disconnect|clos))/i.test(
-      smsText
+      `${smsText} ${normalizedSms}`
     );
   const solicitOtp =
     /\b(send|forward|share|bhej)\s+(your\s+|me\s+|the\s+)?\botp\b/i.test(smsText) &&

@@ -72,9 +72,8 @@ export function WebCallRoomScreen() {
   const [callStatus, setCallStatus] = useState<string>('Ready');
   const [connected, setConnected] = useState(false);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
-  const [speechLocale, setSpeechLocale] = useState<'hi-IN' | 'en-IN'>(
-    settings.language === 'hi' ? 'hi-IN' : 'en-IN'
-  );
+  // Call detection never follows the UI language: mixed by default, starting hi-IN.
+  const [speechLocale, setSpeechLocale] = useState<'hi-IN' | 'en-IN'>('hi-IN');
   const [typedDraft, setTypedDraft] = useState('');
   const [copiedNote, setCopiedNote] = useState('');
 

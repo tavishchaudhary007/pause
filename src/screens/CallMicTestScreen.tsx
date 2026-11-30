@@ -15,7 +15,22 @@ import {
 } from '../services/nativeAudioHooks';
 import { FadeRiseView, RiskMeterBar } from '../components/Motion';
 import { APP_CONFIG } from '../constants/app';
-import { isCallScreeningRoleHeld, isServiceEnabled } from '../../modules/pause-audio';
+import {
+  activeOverlaySession,
+  injectOverlayTranscript,
+  isCallScreeningRoleHeld,
+  isDebugAudioCaptureEnabled,
+  isServiceEnabled,
+  listDebugAudioFiles,
+  setDebugAudioCapture,
+  shareDebugAudio,
+  type DebugAudioFile,
+} from '../../modules/pause-audio';
+import { OVERLAY_STAGES, type OverlayPipelineStatus } from '../engine/overlayPipeline';
+import {
+  readOverlayDiagnostics,
+  subscribeOverlayDiagnostics,
+} from '../services/overlayDiagnostics';
 import { triggerLightHaptic } from '../services/haptics';
 import { usePauseTheme } from '../theme/pauseTheme';
 import { useSystemInsets } from '../theme/useSystemInsets';
@@ -49,7 +64,7 @@ function nowLabel(): string {
 export function CallMicTestScreen() {
   const { colors, spacing, radius, font } = usePauseTheme();
   const insets = useSystemInsets();
-  const [lang, setLang] = useState<TestLang>('hi-IN');
+  const [lang, setLang] = useState<TestLang>('en-IN');
   const [onDeviceOnly, setOnDeviceOnly] = useState(false);
   const [micGranted, setMicGranted] = useState(false);
   const [phoneStateGranted, setPhoneStateGranted] = useState(false);
@@ -89,6 +104,13 @@ export function CallMicTestScreen() {
   } | null>(null);
   const [restartCount, setRestartCount] = useState(0);
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [devOpen, setDevOpen] = useState(false);
+  const [overlayStatus, setOverlayStatus] = useState<OverlayPipelineStatus | null>(() =>
+    readOverlayDiagnostics()
+  );
+  const [injectText, setInjectText] = useState('Aapka KYC expire ho gaya hai, OTP batayiye');
+  const [debugAudioOn, setDebugAudioOn] = useState(false);
+  const [debugAudioFiles, setDebugAudioFiles] = useState<DebugAudioFile[]>([]);
 
   const shouldContinueRef = useRef(false);
   const callActiveListeningStartRef = useRef<number | null>(null);
@@ -143,10 +165,23 @@ export function CallMicTestScreen() {
 
       const currentSnap = getCallAudioSnapshot();
       setSnapshot(currentSnap);
+
+      setDebugAudioOn(isDebugAudioCaptureEnabled());
+      setDebugAudioFiles(listDebugAudioFiles());
     } catch (err) {
       pushLog(`Diagnostic check error: ${String(err)}`, 'error');
     }
   }, [pushLog]);
+
+  useEffect(() => subscribeOverlayDiagnostics(setOverlayStatus), []);
+
+  useEffect(() => {
+    if (!devOpen) return;
+    setDebugAudioOn(isDebugAudioCaptureEnabled());
+    setDebugAudioFiles(listDebugAudioFiles());
+    const timer = setInterval(() => setDebugAudioFiles(listDebugAudioFiles()), 5000);
+    return () => clearInterval(timer);
+  }, [devOpen]);
 
   useEffect(() => {
     void refreshDiagnostics();
@@ -199,6 +234,14 @@ export function CallMicTestScreen() {
           EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 15000,
           EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 5000,
           EXTRA_MASK_OFFENSIVE_WORDS: false,
+          // Language switching is available from Android 14 (API 34). Below that the
+          // recognizer stays on the chosen locale and Vosk's dual models cover mixed speech.
+          ...(Platform.OS === 'android' && Platform.Version >= 34
+            ? {
+                EXTRA_ENABLE_LANGUAGE_SWITCH: 'balanced',
+                EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES: ['hi-IN', 'en-IN'],
+              }
+            : {}),
         },
       });
     },
@@ -596,6 +639,142 @@ export function CallMicTestScreen() {
           {'\n'}Services: {recognizerInfo.services.join(', ') || '(none)'}
           {'\n'}Offline Locales: {recognizerInfo.installedLocales.join(', ') || '(none / API<33)'}
         </Text>
+      </View>
+
+      <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.hairline, borderRadius: radius.card }]}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            triggerLightHaptic();
+            setDevOpen((v) => !v);
+          }}
+        >
+          <Text style={[styles.cardHeading, { color: colors.muted }, font('medium', 'en')]}>
+            Hidden developer panel · {devOpen ? 'HIDE' : 'SHOW'}
+          </Text>
+        </Pressable>
+        {devOpen ? (
+          <>
+            <Text style={[styles.metric, { color: colors.ink }, font('body', 'en')]}>
+              Overlay session: {activeOverlaySession() || '(none — start a protected call)'}
+            </Text>
+            <Text style={[styles.metricSmall, { color: colors.muted }, font('body', 'en')]}>
+              Owner: {overlayStatus?.owner ?? '-'} · RMS {overlayStatus ? overlayStatus.rmsDb.toFixed(1) : '-'} dB ·{' '}
+              entries {overlayStatus?.entryCount ?? 0} · score {overlayStatus?.lastScore ?? 0} (
+              {overlayStatus?.tier ?? 'safe'})
+            </Text>
+            <Text style={[styles.metricSmall, { color: colors.muted }, font('body', 'en')]}>
+              Language (evidence): {overlayStatus?.detectedLanguage ?? '-'} · rules:{' '}
+              {overlayStatus?.lastRuleIds.join(', ') || '-'}
+            </Text>
+            <Text style={[styles.metricSmall, { color: colors.muted }, font('body', 'en')]}>
+              Transcript hi/en:{' '}
+              {overlayStatus?.lastPrimaryText ? `“${overlayStatus.lastPrimaryText}”` : '(none)'}{' '}
+              {overlayStatus?.lastAltText ? `| alt “${overlayStatus.lastAltText}”` : ''}
+            </Text>
+            {OVERLAY_STAGES.map((stage) => {
+              const state = overlayStatus?.stages[stage];
+              return (
+                <Text
+                  key={stage}
+                  style={[
+                    styles.metricSmall,
+                    font('digits', 'en'),
+                    { color: state?.ok ? colors.safe : state ? colors.danger : colors.muted },
+                  ]}
+                >
+                  {state?.ok ? '●' : state ? '○' : '·'} {stage}: {state?.detail ?? 'waiting'}
+                </Text>
+              );
+            })}
+            <Text style={[styles.subLabel, { color: colors.muted }, font('body', 'en')]}>
+              Inject test phrase (no audio needed)
+            </Text>
+            <Text style={[styles.metricSmall, { color: colors.ink }, font('body', 'en')]}>
+              {injectText}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                triggerLightHaptic();
+                const ok = injectOverlayTranscript(injectText);
+                pushLog(
+                  ok ? 'Injected phrase into overlay scoring path' : 'No active overlay session to inject into',
+                  ok ? 'pass' : 'error'
+                );
+              }}
+              style={[styles.togglePill, { backgroundColor: colors.ink, borderRadius: radius.pill }]}
+            >
+              <Text style={[styles.toggleText, { color: colors.onInk }, font('medium', 'en')]}>
+                Inject test phrase → live card
+              </Text>
+            </Pressable>
+
+            <Text style={[styles.subLabel, { color: colors.muted }, font('body', 'en')]}>
+              Debug call audio (development builds only; keeps the last 3 chunks for 1 hour)
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                triggerLightHaptic();
+                const next = !debugAudioOn;
+                const ok = setDebugAudioCapture(next);
+                setDebugAudioOn(ok ? next : false);
+                setDebugAudioFiles(listDebugAudioFiles());
+                pushLog(
+                  ok
+                    ? `Debug audio capture ${next ? 'ON' : 'OFF'}${next ? '' : ' — saved files deleted'}`
+                    : 'Debug audio is unavailable in a release build',
+                  ok ? 'pass' : 'warn'
+                );
+              }}
+              style={[
+                styles.togglePill,
+                {
+                  backgroundColor: debugAudioOn ? colors.danger : colors.ink,
+                  borderRadius: radius.pill,
+                },
+              ]}
+            >
+              <Text style={[styles.toggleText, { color: colors.onInk }, font('medium', 'en')]}>
+                Debug audio: {debugAudioOn ? 'ON' : 'OFF'}
+              </Text>
+            </Pressable>
+            <Text style={[styles.metricSmall, { color: colors.muted }, font('body', 'en')]}>
+              {debugAudioFiles.length === 0
+                ? 'No debug chunks saved.'
+                : debugAudioFiles
+                    .map(
+                      (file) =>
+                        `${file.name} · ${Math.round(file.sizeBytes / 1024)} KB · expires in ${Math.max(
+                          0,
+                          Math.round(file.expiresInMs / 60000)
+                        )} min`
+                    )
+                    .join('\n')}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              disabled={debugAudioFiles.length === 0}
+              onPress={() => {
+                triggerLightHaptic();
+                const ok = shareDebugAudio();
+                pushLog(ok ? 'Opened share sheet for debug audio' : 'No debug audio to share', ok ? 'pass' : 'warn');
+              }}
+              style={[
+                styles.togglePill,
+                {
+                  backgroundColor: debugAudioFiles.length === 0 ? colors.hairline : colors.ink,
+                  borderRadius: radius.pill,
+                },
+              ]}
+            >
+              <Text style={[styles.toggleText, { color: colors.onInk }, font('medium', 'en')]}>
+                Share debug audio
+              </Text>
+            </Pressable>
+          </>
+        ) : null}
       </View>
 
       <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.hairline, borderRadius: radius.card }]}>
