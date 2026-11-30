@@ -18,7 +18,10 @@
     },
     "preview": {
       "distribution": "internal",
-      "env": { "CMAKE_BUILD_PARALLEL_LEVEL": "2" },
+      "env": {
+        "CMAKE_BUILD_PARALLEL_LEVEL": "1",
+        "GRADLE_OPTS": "-Dorg.gradle.jvmargs=\"-XX:MaxMetaspaceSize=768m -Xmx3g -Dfile.encoding=UTF-8\" -Dorg.gradle.parallel=false -Dorg.gradle.daemon=false"
+      },
       "android": {
         "buildType": "apk",
         "gradleCommand": ":app:assembleRelease --max-workers=1"

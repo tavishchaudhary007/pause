@@ -467,7 +467,23 @@ open class PauseAccessibilityService : AccessibilityService() {
     )
     maybeSaveDebugAudio(file, dataBytes, chunkRmsDb)
     if (chunkRmsDb < SILENCE_DB) {
-      // Do not feed pure silence: Vosk invents words from noise.
+      if (OverlayCallSession.activeId != null) {
+        // Streaming Vosk needs the pauses between words to close an utterance; dropping
+        // silent packets meant it never produced a final result. Send digital silence
+        // (zeros) instead of the noise, so it can end the phrase without inventing words.
+        try {
+          RandomAccessFile(file, "rw").use { raf ->
+            raf.seek(44)
+            raf.write(ByteArray(dataBytes))
+          }
+          Log.i(TAG, "chunk zeroed as silence call=$callId rms=${"%.1f".format(chunkRmsDb)}dB")
+          PauseAudioModule.dispatchChunk(file.absolutePath)
+        } catch (_: Exception) {
+          file.delete()
+        }
+        return
+      }
+      // Foreground chunked STT: do not send pure silence (recognizers invent words).
       Log.i(TAG, "chunk skipped as silence call=$callId rms=${"%.1f".format(chunkRmsDb)}dB")
       file.delete()
       return
@@ -494,6 +510,9 @@ open class PauseAccessibilityService : AccessibilityService() {
     val rms = sqrt(sumSq / count)
     if (rms <= 1.0 || peak <= 0) return 1.0
     val db = 20.0 * log10(rms / 32768.0)
+    // Never lift the noise floor: amplified hiss between words makes recognizers
+    // invent fluent Hindi that nobody said.
+    if (db < GAIN_FLOOR_DB) return 1.0
     val wanted = ((TARGET_LEVEL_DB - db).coerceIn(0.0, MAX_GAIN_DB))
     if (wanted < 0.5) return 1.0
     val factor = 10.0.pow(wanted / 20.0)
@@ -960,6 +979,7 @@ open class PauseAccessibilityService : AccessibilityService() {
     private const val SOURCE_PROBE_MS = 350L
     private const val TARGET_LEVEL_DB = -20.0
     private const val MAX_GAIN_DB = 12.0
+    private const val GAIN_FLOOR_DB = -45.0
 
     private const val CAPTURE_PREFS = "pause_capture_prefs"
     private const val KEY_SOURCE = "preferred_audio_source"
