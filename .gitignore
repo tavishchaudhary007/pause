@@ -49,4 +49,6 @@ pause-family-store.json
 # generated native folders
 /ios
 /android
+modules/*/android/build/
+modules/*/android/.cxx/
 .test-dist/

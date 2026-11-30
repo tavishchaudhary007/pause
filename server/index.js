@@ -581,7 +581,8 @@ function createPauseServerApp(options = {}) {
       return next();
     }
     if (fs.existsSync(indexHtmlPath)) {
-      return res.sendFile(indexHtmlPath);
+      // dotfiles: 'allow' so deep links work even when the clone sits under a dot folder.
+      return res.sendFile(indexHtmlPath, { dotfiles: 'allow' });
     }
     return res
       .status(503)

@@ -3,8 +3,14 @@ services:
     build: .
     ports:
       - "3000:3000"
-    env_file:
-      - path: .env
-        required: false
+    # All keys are optional. Compose reads them from a root .env if one exists;
+    # with no .env they stay empty and Pause runs on local rules.
     environment:
       - PORT=3000
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.5-flash}
+      - SARVAM_API_KEY=${SARVAM_API_KEY:-}
+      - VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY:-}
+      - VAPID_PRIVATE_KEY=${VAPID_PRIVATE_KEY:-}
+      - VAPID_SUBJECT=${VAPID_SUBJECT:-mailto:pause@localhost}
+      - FAMILY_STORE_PATH=${FAMILY_STORE_PATH:-/tmp/pause-family-store.json}

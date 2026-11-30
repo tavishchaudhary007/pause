@@ -1,0 +1,11 @@
+# Local secrets for `npx wrangler dev`. Copy to worker/.dev.vars (git-ignored).
+# In production set each with: npx wrangler secret put <NAME>
+
+# Gemini key for /analyze.
+GEMINI_API_KEY=your_key_here
+# Sarvam key for /stt (saaras:v4).
+SARVAM_API_KEY=your_key_here
+# Firebase service account JSON (one line) for FCM family alerts.
+FIREBASE_SERVICE_ACCOUNT_JSON={"client_email":"your_service_account@example.iam.gserviceaccount.com","private_key":"your_private_key_here"}
+# Optional: extra allowed CORS origins, comma separated.
+ALLOWED_ORIGINS=
